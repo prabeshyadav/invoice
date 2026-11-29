@@ -262,9 +262,15 @@ class ItemsViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
 
 
 def display_status(invoice, today):
-    """Mirror of the frontend's displayStatus: unpaid and due before today is overdue."""
-    if invoice.status != 'paid' and invoice.due_date < today:
+    """Mirror of the frontend's displayStatus (frontend/lib/api.ts): paid, then
+    overdue (unpaid and due before today), then partially paid."""
+    amount_paid = invoice.amount_paid
+    if invoice.status == 'paid' or (invoice.balance_due <= 0 and amount_paid > 0):
+        return 'paid'
+    if invoice.due_date < today:
         return 'overdue'
+    if amount_paid > 0:
+        return 'partially_paid'
     return invoice.status or 'draft'
 
 
@@ -286,7 +292,10 @@ class DashboardViewSet(viewsets.ViewSet):
         )
         customer_count = AddCustomer.objects.filter(owner=request.user).count()
 
-        by_status = {s: {'count': 0, 'amount': Decimal('0')} for s in ('paid', 'sent', 'draft', 'overdue')}
+        by_status = {
+            s: {'count': 0, 'amount': Decimal('0')}
+            for s in ('paid', 'sent', 'partially_paid', 'draft', 'overdue')
+        }
         statuses = {}
         for invoice in invoices:
             s = display_status(invoice, today)
@@ -296,8 +305,9 @@ class DashboardViewSet(viewsets.ViewSet):
             bucket['amount'] += invoice.total
 
         billed = sum((b['amount'] for b in by_status.values()), Decimal('0'))
-        collected = by_status['paid']['amount']
-        outstanding = billed - collected
+        collected = sum((i.amount_paid for i in invoices), Decimal('0'))
+        outstanding = sum((i.balance_due for i in invoices), Decimal('0'))
+        overdue = sum((i.balance_due for i in invoices if statuses[i.id] == 'overdue'), Decimal('0'))
         upcoming = sorted(
             (i for i in invoices if statuses[i.id] not in ('paid', 'overdue')),
             key=lambda i: (i.due_date, i.id),
@@ -345,7 +355,7 @@ class DashboardViewSet(viewsets.ViewSet):
                 'billed': fmt(billed),
                 'collected': fmt(collected),
                 'outstanding': fmt(outstanding),
-                'overdue': fmt(by_status['overdue']['amount']),
+                'overdue': fmt(overdue),
             },
             'by_status': {
                 s: {'count': b['count'], 'amount': fmt(b['amount'])} for s, b in by_status.items()

@@ -539,6 +539,7 @@ class DashboardTests(TestCase):
         self.assertEqual(d['by_status'], {
             'paid': {'count': 1, 'amount': '100.00'},
             'sent': {'count': 2, 'amount': '210.00'},
+            'partially_paid': {'count': 0, 'amount': '0.00'},
             'draft': {'count': 1, 'amount': '50.00'},
             'overdue': {'count': 1, 'amount': '15.64'},
         })
@@ -548,6 +549,26 @@ class DashboardTests(TestCase):
         self.assertEqual(d['recent'][1]['customer_display_name'], 'Customer 1')
         # Unpaid and not overdue, soonest due first.
         self.assertEqual([i['invoice_number'] for i in d['upcoming']], ['KIT-105', 'KIT-102', 'KIT-103'])
+
+    def test_totals_include_partial_payments(self) -> None:
+        overdue = self._invoice('KIT-101', 'sent', -5, items=((1, 100),))
+        upcoming = self._invoice('KIT-102', 'sent', 5, items=((1, 200),))
+        Payment.objects.create(owner=self.owner, invoice=overdue, amount=Decimal('30.00'))
+        Payment.objects.create(owner=self.owner, invoice=upcoming, amount=Decimal('50.00'))
+        self.assertEqual(self._get().data['totals'], {
+            'billed': '300.00', 'collected': '80.00',
+            'outstanding': '220.00', 'overdue': '70.00',
+        })
+
+    def test_partially_paid_status_matches_frontend(self) -> None:
+        partial = self._invoice('KIT-101', 'sent', 5, items=((1, 100),))
+        late = self._invoice('KIT-102', 'sent', -5, items=((1, 100),))
+        for invoice in (partial, late):
+            Payment.objects.create(owner=self.owner, invoice=invoice, amount=Decimal('30.00'))
+        by_status = self._get().data['by_status']
+        self.assertEqual(by_status['partially_paid'], {'count': 1, 'amount': '100.00'})
+        self.assertEqual(by_status['overdue'], {'count': 1, 'amount': '100.00'})  # overdue wins, as in displayStatus
+        self.assertEqual(by_status['sent']['count'], 0)
 
     def test_only_counts_own_data(self):
         self._invoice('KIT-101', 'sent', 5)
