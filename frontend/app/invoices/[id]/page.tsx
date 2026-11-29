@@ -783,6 +783,7 @@ function InvoiceDetailBody() {
                   type="number"
                   step="0.01"
                   min="0.01"
+                  max={invoice.balance_due}
                   required
                   className={inputCls}
                   value={paymentForm.amount}

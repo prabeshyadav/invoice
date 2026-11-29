@@ -105,6 +105,22 @@ class PaymentSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('Payment amount must be greater than zero.')
         return value
 
+    def validate(self, attrs):
+        """Recorded payments never add up to more than the invoice total. On an edit,
+        the payment's own old amount doesn't count against it."""
+        invoice = attrs.get('invoice', getattr(self.instance, 'invoice', None))
+        amount = attrs.get('amount', getattr(self.instance, 'amount', None))
+        if invoice is not None and amount is not None:
+            others = invoice.payments.all()
+            if self.instance is not None:
+                others = others.exclude(pk=self.instance.pk)
+            remaining = max(Decimal('0.00'), invoice.total - sum((p.amount for p in others), Decimal('0')))
+            if amount > remaining:
+                raise serializers.ValidationError(
+                    {'amount': f'Payment cannot be more than the remaining balance of {remaining:.2f}.'}
+                )
+        return attrs
+
 
 class InvoiceActivitySerializer(serializers.ModelSerializer):
     class Meta:

@@ -939,6 +939,24 @@ class PaymentApiTests(TestCase):
         self.assertEqual(res.data['amount_paid'], '100.00')
         self.assertEqual(res.data['balance_due'], '0.00')
 
+    def test_payment_cannot_exceed_remaining_balance(self) -> None:
+        Payment.objects.create(owner=self.user, invoice=self.invoice, amount=Decimal('40.00'))
+        data = {'invoice': self.invoice.id, 'payment_date': '2026-01-15', 'payment_method': 'cash'}
+        res = self.client.post('/api/payments/', {**data, 'amount': '60.01'}, format='json')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('amount', res.data)
+        res = self.client.post('/api/payments/', {**data, 'amount': '60.00'}, format='json')
+        self.assertEqual(res.status_code, 201)
+
+    def test_edited_or_moved_payment_cannot_exceed_remaining_balance(self) -> None:
+        first = Payment.objects.create(owner=self.user, invoice=self.invoice, amount=Decimal('40.00'))
+        Payment.objects.create(owner=self.user, invoice=self.invoice, amount=Decimal('50.00'))
+        url = f'/api/payments/{first.id}/'
+        self.assertEqual(self.client.patch(url, {'amount': '50.01'}, format='json').status_code, 400)
+        self.assertEqual(self.client.patch(url, {'amount': '50.00'}, format='json').status_code, 200)
+        small = make_invoice(self.customer, 'KIT-903', items=[(1, 10)])
+        self.assertEqual(self.client.patch(url, {'invoice': small.id}, format='json').status_code, 400)
+
     def test_lowering_a_payment_reopens_paid_invoice(self) -> None:
         pay = Payment.objects.create(owner=self.user, invoice=self.invoice, amount=Decimal('100.00'))
         res = self.client.patch(f'/api/payments/{pay.id}/', {'amount': '40.00'}, format='json')
