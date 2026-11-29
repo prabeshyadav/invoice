@@ -82,6 +82,30 @@ class InvoiceApiTests(TestCase):
         res = self.client.get(f'/api/invoices/?customer={a.id}')
         self.assertEqual([i['invoice_number'] for i in res.data['results']], ['KIT-101'])
 
+    def test_non_numeric_id_filters_are_400_not_500(self) -> None:
+        for url in ('/api/invoices/?customer=abc', '/api/payments/?invoice=abc', '/api/line-items/?invoice=abc'):
+            self.assertEqual(self.client.get(url).status_code, 400, url)
+
+    def test_rejects_negative_line_items_and_due_before_issue(self) -> None:
+        customer = make_customer()
+        base = {
+            'customer_name': customer.id, 'invoice_date': '2026-01-10',
+            'due_date': '2026-01-31', 'subject': 'Work',
+        }
+        for items in ([{'items_details': 'x', 'quantity': '-5', 'rate': '100'}],
+                      [{'items_details': 'x', 'quantity': '0', 'rate': '100'}],
+                      [{'items_details': 'x', 'quantity': '1', 'rate': '-1'}]):
+            res = self.client.post('/api/invoices/', {**base, 'line_items': items}, format='json')
+            self.assertEqual(res.status_code, 400, items)
+        res = self.client.post('/api/invoices/', {**base, 'due_date': '2026-01-09'}, format='json')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('due_date', res.data)
+        invoice = make_invoice(customer, 'KIT-150')  # issued 2026-01-01
+        res = self.client.patch(f'/api/invoices/{invoice.id}/', {'due_date': '2025-12-31'}, format='json')
+        self.assertEqual(res.status_code, 400)
+        res = self.client.patch(f'/api/invoices/{invoice.id}/', {'subject': 'Edited'}, format='json')
+        self.assertEqual(res.status_code, 200)
+
     def test_list_query_count_is_constant(self):
         customer = make_customer()
         for n in range(10):
@@ -928,6 +952,10 @@ class PublicInvoiceApiTests(TestCase):
         import uuid
         res = self.client.get(f'/api/public-invoices/{uuid.uuid4()}/')
         self.assertEqual(res.status_code, 404)
+
+    def test_malformed_share_token_is_404_not_500(self) -> None:
+        for url in ('/api/public-invoices/not-a-uuid/', '/api/public-invoices/not-a-uuid/pdf/'):
+            self.assertEqual(self.client.get(url).status_code, 404, url)
 
     def test_unauthenticated_client_can_download_pdf_by_share_token(self):
         res = self.client.get(f'/api/public-invoices/{self.invoice.share_token}/pdf/')

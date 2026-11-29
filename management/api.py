@@ -1,6 +1,7 @@
 """REST API (JWT) under /api/. Every queryset is scoped to request.user."""
 
 import csv
+import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -8,6 +9,7 @@ from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.generics import CreateAPIView
 from rest_framework.response import Response
 from rest_framework.routers import DefaultRouter
@@ -28,6 +30,22 @@ from .serializers import (
 from .pdf import render_to_pdf
 from .tasks import send_due_date_email, send_invoice_email
 from .utils import new_invoice_number
+
+
+def id_param(request, name):
+    """A numeric ?<name>= filter value, or None. Anything else is a 400, not a 500."""
+    value = request.query_params.get(name)
+    if value and not value.isdigit():
+        raise ValidationError({name: 'Must be a numeric id.'})
+    return value
+
+
+def uuid_or_none(value):
+    """Filtering a UUIDField by a malformed string raises (a 500); None matches nothing."""
+    try:
+        return uuid.UUID(str(value))
+    except ValueError:
+        return None
 
 
 class RegisterView(CreateAPIView):
@@ -92,7 +110,7 @@ class InvoiceViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        customer_id = self.request.query_params.get('customer')
+        customer_id = id_param(self.request, 'customer')
         if customer_id:
             queryset = queryset.filter(customer_name_id=customer_id)
         return queryset
@@ -232,7 +250,7 @@ class TableItemsViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        invoice_id = self.request.query_params.get('invoice')
+        invoice_id = id_param(self.request, 'invoice')
         if invoice_id:
             queryset = queryset.filter(invoice_id=invoice_id)
         return queryset
@@ -345,7 +363,7 @@ class PaymentViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        invoice_id = self.request.query_params.get('invoice')
+        invoice_id = id_param(self.request, 'invoice')
         if invoice_id:
             queryset = queryset.filter(invoice_id=invoice_id)
         return queryset
@@ -379,7 +397,7 @@ class PublicInvoiceViewSet(viewsets.ViewSet):
 
     def retrieve(self, request, pk=None):
         invoice = (
-            Invoice.objects.filter(share_token=pk)
+            Invoice.objects.filter(share_token=uuid_or_none(pk))
             .select_related('customer_name', 'owner')
             .prefetch_related('tableitems_set', 'payments', 'activities')
             .first()
@@ -408,7 +426,7 @@ class PublicInvoiceViewSet(viewsets.ViewSet):
     @action(detail=True, methods=['get'])
     def pdf(self, request, pk=None):
         invoice = (
-            Invoice.objects.filter(share_token=pk)
+            Invoice.objects.filter(share_token=uuid_or_none(pk))
             .select_related('customer_name', 'owner')
             .prefetch_related('tableitems_set', 'payments')
             .first()

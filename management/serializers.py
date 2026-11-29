@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from decimal import Decimal
 
 from django.contrib.auth.models import User
 from django.db import IntegrityError, transaction
@@ -80,7 +81,12 @@ class TableItemsSerializer(serializers.ModelSerializer):
     class Meta:
         model = TableItems
         fields = ['id', 'invoice', 'items_details', 'quantity', 'rate', 'amount']
-        extra_kwargs = {'invoice': {'required': False}}
+        # Same limits as the invoice form; negative lines would make negative totals.
+        extra_kwargs = {
+            'invoice': {'required': False},
+            'quantity': {'min_value': Decimal('0.01')},
+            'rate': {'min_value': Decimal('0')},
+        }
 
 
 class PaymentSerializer(serializers.ModelSerializer):
@@ -126,6 +132,13 @@ class InvoiceSerializer(serializers.ModelSerializer):
         if not value:
             return value
         return _validate_unique_for_owner(self, Invoice, 'invoice_number', value)
+
+    def validate(self, attrs):
+        invoice_date = attrs.get('invoice_date', getattr(self.instance, 'invoice_date', None))
+        due_date = attrs.get('due_date', getattr(self.instance, 'due_date', None))
+        if invoice_date and due_date and due_date < invoice_date:
+            raise serializers.ValidationError({'due_date': 'Due date cannot be before the invoice date.'})
+        return attrs
 
     class Meta:
         model = Invoice
