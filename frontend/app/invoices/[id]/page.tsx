@@ -14,6 +14,7 @@ import {
   formatDate,
   formatMoney,
   formatPercent,
+  localISODate,
   type Customer,
   type Invoice,
   type OrganizationProfile,
@@ -198,7 +199,7 @@ function InvoiceDetailBody() {
     if (!invoice) return;
     setPaymentForm({
       amount: invoice.balance_due,
-      payment_date: new Date().toISOString().split("T")[0],
+      payment_date: localISODate(),
       payment_method: "bank_transfer",
       reference: "",
       notes: "",

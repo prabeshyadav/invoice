@@ -7,6 +7,7 @@ import {
   customerName,
   formatMoney,
   listAll,
+  localISODate,
   roundMoney,
   type CatalogItem,
   type Customer,
@@ -34,7 +35,7 @@ export interface InvoicePayload {
 function todayPlus(days: number): string {
   const d = new Date();
   d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
+  return localISODate(d);
 }
 
 const EMPTY_ROW: Row = { items_details: "", quantity: 1, rate: 0 };

@@ -226,6 +226,13 @@ export function formatPercent(value: number | string | null | undefined): string
   return `${Number(value ?? 0)}%`;
 }
 
+/** YYYY-MM-DD in the user's time zone. toISOString() is UTC, so it gives yesterday's
+ * date in Nepal (UTC+5:45) between midnight and 05:45. */
+export function localISODate(d: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export function formatDate(iso: string | null | undefined): string {
   if (!iso) return "—";
   const d = new Date(`${iso}T00:00:00`);
