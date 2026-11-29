@@ -204,6 +204,7 @@ All endpoints except registration and token issue require authentication via
 | `POST` | `/api/auth/register/` | Create user (`username`, `email`, `password`). Returns `verification_required`; when true the account is inactive until the emailed link is used |
 | `POST` | `/api/auth/token/` | Obtain access + refresh tokens (unverified accounts get "Please verify your email before signing in.") |
 | `POST` | `/api/auth/token/refresh/` | Refresh the access token |
+| `POST` | `/api/auth/token/blacklist/` | Revoke a refresh token (`refresh`). The frontend's logout calls it; a password reset revokes all of the user's refresh tokens |
 | `POST` | `/api/auth/verify-email/` | Activate an account (`uid`, `token` from the email link) |
 | `POST` | `/api/auth/verify-email/resend/` | Re-send the verification link (`email`); always the same 200 response |
 | `POST` | `/api/auth/password-reset/` | Email a reset link (`email`); always the same 200 response |

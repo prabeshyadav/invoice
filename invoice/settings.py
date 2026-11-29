@@ -59,6 +59,8 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'rest_framework',
     'rest_framework_simplejwt',
+    # Logout and password reset revoke refresh tokens (management/account.py).
+    'rest_framework_simplejwt.token_blacklist',
     'management',
 ]
 CRISPY_ALLOWED_TEMPLATE_PACKS = "bootstrap4"

@@ -13,6 +13,7 @@ from django.utils.html import strip_tags
 from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from rest_framework import exceptions, serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 
 from .serializers import RegisterSerializer
 
@@ -58,6 +59,14 @@ def send_password_reset_email(user):
     _send(user, 'Reset your InvoicePro password', 'email_templates/password_reset_email.html', {
         'link': _link('/reset-password', user, default_token_generator.make_token(user)),
     })
+
+
+def revoke_refresh_tokens(user: User) -> None:
+    """Blacklist every refresh token issued to the user (e.g. after a password reset),
+    so a stolen one stops working. Access tokens still run out on their own (60 min)."""
+    BlacklistedToken.objects.bulk_create(
+        [BlacklistedToken(token=t) for t in OutstandingToken.objects.filter(user=user, blacklistedtoken__isnull=True)]
+    )
 
 
 def user_from_uid(uid):

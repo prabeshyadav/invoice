@@ -60,6 +60,7 @@ class PasswordResetConfirmView(_PublicAuthView):
         user = data['user']
         user.set_password(data['new_password'])
         user.save(update_fields=['password'])
+        account.revoke_refresh_tokens(user)
         return Response({'detail': 'Your password has been reset. You can now sign in.'})
 
 

@@ -596,6 +596,25 @@ class AccountEmailTests(TestCase):
         again = self.client.post('/api/auth/password-reset/confirm/', {**params, 'new_password': 'Th1rd-pass-2026'}, format='json')
         self.assertEqual(again.status_code, 400)
 
+    def _refresh(self, refresh: str):
+        return self.client.post('/api/auth/token/refresh/', {'refresh': refresh}, format='json')
+
+    def test_logout_blacklist_revokes_refresh_token(self) -> None:
+        User.objects.create_user('alice', 'alice@example.com', self.PASSWORD)
+        refresh = self._login('alice', self.PASSWORD).data['refresh']
+        res = self.client.post('/api/auth/token/blacklist/', {'refresh': refresh}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(self._refresh(refresh).status_code, 401)
+
+    def test_password_reset_revokes_existing_refresh_tokens(self) -> None:
+        User.objects.create_user('alice', 'alice@example.com', self.PASSWORD)
+        refresh = self._login('alice', self.PASSWORD).data['refresh']
+        self.assertEqual(self._refresh(refresh).status_code, 200)
+        self.client.post('/api/auth/password-reset/', {'email': 'alice@example.com'}, format='json')
+        params = self._link_params(mail.outbox[0])
+        self.client.post('/api/auth/password-reset/confirm/', {**params, 'new_password': 'An0ther-pass-2026'}, format='json')
+        self.assertEqual(self._refresh(refresh).status_code, 401)
+
     def test_reset_confirm_rejects_bad_token_and_weak_password(self):
         user = User.objects.create_user('alice', 'alice@example.com', self.PASSWORD)
         uid = urlsafe_base64_encode(force_bytes(user.pk))

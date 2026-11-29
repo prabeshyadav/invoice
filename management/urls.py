@@ -1,5 +1,5 @@
 from django.urls import include, path
-from rest_framework_simplejwt.views import TokenRefreshView
+from rest_framework_simplejwt.views import TokenBlacklistView, TokenRefreshView
 
 from . import auth_views
 from .api import router as api_router
@@ -9,6 +9,7 @@ urlpatterns = [
     path('api/auth/register/', auth_views.ThrottledRegisterView.as_view(), name='api-register'),
     path('api/auth/token/', auth_views.ThrottledTokenObtainPairView.as_view(), name='api-token'),
     path('api/auth/token/refresh/', TokenRefreshView.as_view(), name='api-token-refresh'),
+    path('api/auth/token/blacklist/', TokenBlacklistView.as_view(), name='api-token-blacklist'),
     path('api/auth/password-reset/', auth_views.PasswordResetView.as_view(), name='api-password-reset'),
     path('api/auth/password-reset/confirm/', auth_views.PasswordResetConfirmView.as_view(), name='api-password-reset-confirm'),
     path('api/auth/verify-email/', auth_views.VerifyEmailView.as_view(), name='api-verify-email'),

@@ -20,7 +20,7 @@ import {
   setAccessCookie,
 } from "@/lib/session";
 
-const BLOCKED = new Set(["auth/token", "auth/token/refresh"]);
+const BLOCKED = new Set(["auth/token", "auth/token/refresh", "auth/token/blacklist"]);
 const PASSTHROUGH_HEADERS = ["content-type", "content-disposition", "retry-after"];
 
 async function proxy(
