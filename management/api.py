@@ -87,6 +87,8 @@ class InvoiceViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
         .order_by('-id')
     )
     serializer_class = InvoiceSerializer
+    # Declared so the email actions can set it; None means no scoped limit.
+    throttle_scope = None
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -149,7 +151,7 @@ class InvoiceViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
         )
         return response
 
-    @action(detail=True, methods=['post'])
+    @action(detail=True, methods=['post'], throttle_scope='email')
     def send_email(self, request, pk=None):
         invoice = self.get_object()
         params = SendEmailSerializer(data=request.data)
@@ -174,7 +176,7 @@ class InvoiceViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
             {'detail': f'Sending invoice to {to_email}…'}, status=status.HTTP_202_ACCEPTED
         )
 
-    @action(detail=True, methods=['post'])
+    @action(detail=True, methods=['post'], throttle_scope='email')
     def send_reminder(self, request, pk=None):
         invoice = self.get_object()
         if invoice.status == 'paid' or invoice.balance_due <= Decimal('0.00'):

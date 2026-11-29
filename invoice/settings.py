@@ -238,6 +238,9 @@ REST_FRAMEWORK = {
         # Per username/email on login, password reset and verification resend,
         # so spoofed client IPs can't bypass brute-force limits.
         'auth_identifier': os.environ.get('THROTTLE_AUTH_IDENTIFIER', '10/min'),
+        # Invoice emails and reminders per user. Recipients are free text, so
+        # this caps how much mail one account can send to arbitrary addresses.
+        'email': os.environ.get('THROTTLE_EMAIL', '100/day'),
     },
     # Django is only reached through the Next.js proxy, which forwards
     # X-Forwarded-For. Trust that many entries from the right (1 = the address

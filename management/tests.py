@@ -445,6 +445,18 @@ class SendInvoiceEmailTests(TestCase):
         self.assertEqual(res.status_code, 404)
         delay.assert_not_called()
 
+    def test_emails_and_reminders_share_a_per_user_rate_limit(self) -> None:
+        # Any registered user can email any address, so cap how many they can send.
+        cache.clear()
+        url = f'/api/invoices/{self.invoice.id}/'
+        with patch.dict(SimpleRateThrottle.THROTTLE_RATES, {'email': '2/hour'}), \
+                patch('management.api.send_invoice_email.delay'), \
+                patch('management.api.send_due_date_email.delay'):
+            self.assertEqual(self.client.post(f'{url}send_email/', {}, format='json').status_code, 202)
+            self.assertEqual(self.client.post(f'{url}send_reminder/').status_code, 200)
+            self.assertEqual(self.client.post(f'{url}send_email/', {}, format='json').status_code, 429)
+        cache.clear()
+
     def test_task_sends_email_with_pdf(self):
         tasks.send_invoice_email(self.invoice.id, 'boss@example.com', 'Hi', 'Pay')
         self.assertEqual(len(mail.outbox), 1)
