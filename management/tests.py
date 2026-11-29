@@ -911,6 +911,36 @@ class PaymentApiTests(TestCase):
         self.assertEqual(self.invoice.status, 'sent')
         self.assertEqual(self.invoice.balance_due, Decimal('100.00'))
 
+    def test_marking_partially_paid_invoice_paid_clears_balance(self) -> None:
+        Payment.objects.create(owner=self.user, invoice=self.invoice, amount=Decimal('40.00'))
+        res = self.client.patch(f'/api/invoices/{self.invoice.id}/', {'status': 'paid'}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data['amount_paid'], '100.00')
+        self.assertEqual(res.data['balance_due'], '0.00')
+
+    def test_lowering_a_payment_reopens_paid_invoice(self) -> None:
+        pay = Payment.objects.create(owner=self.user, invoice=self.invoice, amount=Decimal('100.00'))
+        res = self.client.patch(f'/api/payments/{pay.id}/', {'amount': '40.00'}, format='json')
+        self.assertEqual(res.status_code, 200)
+        inv = self.client.get(f'/api/invoices/{self.invoice.id}/').data
+        self.assertEqual((inv['status'], inv['balance_due']), ('sent', '60.00'))
+
+    def test_moving_a_payment_reopens_the_invoice_it_left(self) -> None:
+        pay = Payment.objects.create(owner=self.user, invoice=self.invoice, amount=Decimal('100.00'))
+        other = make_invoice(self.customer, 'KIT-902', items=[(1, 500)])
+        res = self.client.patch(f'/api/payments/{pay.id}/', {'invoice': other.id}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.invoice.refresh_from_db()
+        self.assertEqual(self.invoice.status, 'sent')
+
+    def test_editing_payment_details_keeps_invoice_marked_paid(self) -> None:
+        pay = Payment.objects.create(owner=self.user, invoice=self.invoice, amount=Decimal('40.00'))
+        self.client.patch(f'/api/invoices/{self.invoice.id}/', {'status': 'paid'}, format='json')
+        res = self.client.patch(f'/api/payments/{pay.id}/', {'reference': 'TX-1'}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.invoice.refresh_from_db()
+        self.assertEqual(self.invoice.status, 'paid')
+
     def test_payment_for_another_user_invoice_denied(self):
         other_user = User.objects.create_user(username='other_pay', password='password123')
         other_client = APIClient()

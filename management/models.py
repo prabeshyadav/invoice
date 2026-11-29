@@ -126,16 +126,23 @@ class Invoice(models.Model):
 
     @property
     def amount_paid(self):
-        recorded = sum((p.amount for p in self.payments.all()), Decimal('0'))
-        if recorded > Decimal('0'):
-            return money(recorded)
+        recorded = money(sum((p.amount for p in self.payments.all()), Decimal('0')))
         if self.status == 'paid':
-            return self.total
-        return Decimal('0.00')
+            # Marked paid by hand: whatever wasn't recorded was paid outside the app.
+            return max(recorded, self.total)
+        return recorded
 
     @property
     def balance_due(self):
         return max(Decimal('0.00'), self.total - self.amount_paid)
+
+    def reopen_if_underpaid(self):
+        """Paid -> sent once a payment is lowered, moved or deleted and the recorded
+        payments no longer cover the total."""
+        recorded = sum((p.amount for p in self.payments.all()), Decimal('0'))
+        if self.status == 'paid' and recorded < self.total:
+            self.status = 'sent'
+            self.save(update_fields=['status'])
 
 
 class Items(models.Model):
@@ -202,11 +209,16 @@ class Payment(models.Model):
 
     def save(self, *args, **kwargs):
         is_new = self._state.adding
+        previous = None if is_new else Payment.objects.filter(pk=self.pk).values('invoice_id', 'amount').first()
         super().save(*args, **kwargs)
         invoice = self.invoice
         if invoice.balance_due <= Decimal('0.00') and invoice.status != 'paid':
             invoice.status = 'paid'
             invoice.save(update_fields=['status'])
+        if previous and previous['invoice_id'] != self.invoice_id:
+            Invoice.objects.get(pk=previous['invoice_id']).reopen_if_underpaid()
+        elif previous and self.amount < previous['amount']:
+            invoice.reopen_if_underpaid()
         if is_new:
             method = self.get_payment_method_display()
             ref_str = f" (Ref: {self.reference})" if self.reference else ""
@@ -220,10 +232,7 @@ class Payment(models.Model):
         invoice = self.invoice
         amount = self.amount
         super().delete(*args, **kwargs)
-        recorded = sum((p.amount for p in invoice.payments.all()), Decimal('0'))
-        if recorded < invoice.total and invoice.status == 'paid':
-            invoice.status = 'sent'
-            invoice.save(update_fields=['status'])
+        invoice.reopen_if_underpaid()
         InvoiceActivity.objects.create(
             invoice=invoice,
             activity_type='payment_deleted',
