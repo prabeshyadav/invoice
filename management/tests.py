@@ -895,6 +895,16 @@ class PublicInvoiceApiTests(TestCase):
         self.assertEqual(res.data['customer']['customer_display_name'], 'Customer 1')
         self.assertIn('organization', res.data)
 
+    def test_share_link_hides_payment_notes_and_references(self) -> None:
+        Payment.objects.create(
+            owner=self.user, invoice=self.invoice, amount=Decimal('40.00'),
+            reference='CHQ-4471', notes='Internal: slow payer',
+        )
+        res = self.client.get(f'/api/public-invoices/{self.invoice.share_token}/')
+        self.assertEqual(res.data['amount_paid'], '40.00')
+        self.assertNotIn(b'CHQ-4471', res.content)
+        self.assertNotIn(b'slow payer', res.content)
+
     def test_unauthenticated_client_with_invalid_token_gets_404(self):
         import uuid
         res = self.client.get(f'/api/public-invoices/{uuid.uuid4()}/')

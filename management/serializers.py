@@ -213,7 +213,8 @@ class PublicCustomerSerializer(serializers.ModelSerializer):
 
 class PublicInvoiceSerializer(serializers.ModelSerializer):
     line_items = TableItemsSerializer(many=True, source='tableitems_set', read_only=True)
-    payments = PaymentSerializer(many=True, read_only=True)
+    # No payment list: references and notes are the owner's internal records.
+    # amount_paid and balance_due still tell the customer what is left to pay.
     customer = PublicCustomerSerializer(source='customer_name', read_only=True)
     organization = serializers.SerializerMethodField()
     sub_total = money_field()
@@ -228,7 +229,7 @@ class PublicInvoiceSerializer(serializers.ModelSerializer):
         model = Invoice
         fields = [
             'id', 'share_token', 'invoice_number', 'invoice_date', 'due_date',
-            'subject', 'status', 'discount_percent', 'tax_percent', 'notes', 'terms', 'line_items', 'payments',
+            'subject', 'status', 'discount_percent', 'tax_percent', 'notes', 'terms', 'line_items',
             'sub_total', 'discount_amount', 'discounted_total_amount', 'tax_amount',
             'total', 'amount_paid', 'balance_due', 'customer', 'organization',
         ]
