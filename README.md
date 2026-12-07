@@ -172,6 +172,42 @@ balancer) in front of the frontend port; it forwards `/api/*` to Django.
    `docker compose -f docker-compose.prod.yml exec backend python manage.py check --deploy`
    (`security.W008` is expected: HTTPS redirects belong to the reverse proxy).
 
+## Cloudflare deployment
+
+Everything runs on Cloudflare Workers except the database:
+
+- `frontend/` is a Worker built with OpenNext (`npm run deploy`). That build
+  turns off Cache Components, which hang on Workers.
+- `cloudflare/backend/` is a private Worker (no public URL) that runs the
+  repo-root `Dockerfile` (Django and gunicorn) in a Cloudflare Container. The
+  frontend reaches it only through its `BACKEND` service binding.
+- PostgreSQL is external (for example Neon), because a container's disk is
+  wiped when it sleeps.
+- There is no Redis and no Celery worker. `CELERY_TASK_ALWAYS_EAGER` sends
+  email inside the request. A Cron Trigger (08:00 UTC) replaces beat: it POSTs
+  to `/api/internal/due-date-reminders/` with `X-Cron-Secret: $CRON_SECRET`.
+
+Containers need the Workers Paid plan ($5/month). The container sleeps after
+15 idle minutes, and the first request after that takes a few seconds while it
+starts and runs migrations.
+
+1. `cd cloudflare/backend && npm ci && npx wrangler login`
+2. Put `SECRET_KEY`, `CRON_SECRET`, `DATABASE_URL` (with `?sslmode=require`),
+   `EMAIL_HOST_USER` and `EMAIL_HOST_PASSWORD` in a git-ignored
+   `.secrets.production.json`, then run
+   `npx wrangler deploy --secrets-file .secrets.production.json`.
+   Use JSON: the dotenv format expands `$` inside values.
+3. `cd frontend && npm ci && npm run deploy`, then set `FRONTEND_URL` in
+   `cloudflare/backend/wrangler.jsonc` to the printed URL (email links use it)
+   and run `npx wrangler deploy` there again.
+
+Non-secret settings (`EMAIL_HOST`, `DEFAULT_FROM_EMAIL` and so on) are `vars` in
+`cloudflare/backend/wrangler.jsonc`. Every string var and secret is passed to
+Django as an environment variable. Logs: `npx wrangler tail` in either folder.
+For local testing, `npx wrangler dev` runs the container with Docker.
+Wrangler then reads only the secrets listed in `secrets.required` from
+`.dev.vars`. Pass anything else with `--var NAME:value`.
+
 ## URLs
 
 | Path | View | Description ||---|---|---|
