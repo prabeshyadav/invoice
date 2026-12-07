@@ -8,22 +8,13 @@ import type { NextRequest, NextResponse } from "next/server";
 
 export const API_URL = process.env.API_URL ?? "http://127.0.0.1:8001";
 
-type ServiceBinding = { fetch(input: URL, init?: RequestInit): Promise<Response> };
-
-/* Calls Django. On Cloudflare it is a private Worker reached through the
- * BACKEND service binding (wrangler.jsonc); elsewhere (Docker, next dev) a
- * plain fetch to API_URL. */
-function cloudflareBackend(): ServiceBinding | undefined {
+function onCloudflare(): boolean {
   try {
-    return (getCloudflareContext().env as { BACKEND?: ServiceBinding }).BACKEND;
+    getCloudflareContext();
+    return true;
   } catch {
-    return undefined; // Not running on Cloudflare.
+    return false;
   }
-}
-
-export function backendFetch(url: URL, init: RequestInit): Promise<Response> {
-  const backend = cloudflareBackend();
-  return backend ? backend.fetch(url, init) : fetch(url, init);
 }
 
 export const ACCESS_COOKIE = "access";
@@ -98,12 +89,14 @@ export function forbidden(): Response {
  * incoming request has none, and keeps the value a TLS reverse proxy set;
  * Django trusts only its last entry (TRUSTED_PROXY_COUNT). On Cloudflare the
  * edge sets cf-connecting-ip (clients can't), and x-forwarded-for may be absent;
- * elsewhere cf-connecting-ip would be client-supplied, so it is ignored. */
+ * elsewhere cf-connecting-ip would be client-supplied, so it is ignored.
+ * PROXY_SECRET proves to a publicly hosted Django that the call came from here. */
 export function backendHeaders(request: NextRequest, init?: HeadersInit): Headers {
   const headers = new Headers(init);
   const forwardedFor =
-    (cloudflareBackend() && request.headers.get("cf-connecting-ip")) || request.headers.get("x-forwarded-for");
+    (onCloudflare() && request.headers.get("cf-connecting-ip")) || request.headers.get("x-forwarded-for");
   if (forwardedFor) headers.set("x-forwarded-for", forwardedFor);
+  if (process.env.PROXY_SECRET) headers.set("x-proxy-secret", process.env.PROXY_SECRET);
   return headers;
 }
 
@@ -113,7 +106,7 @@ export async function refreshAccess(
   refresh: string | undefined
 ): Promise<string | null> {
   if (!refresh) return null;
-  const res = await backendFetch(new URL("/api/auth/token/refresh/", API_URL), {
+  const res = await fetch(new URL("/api/auth/token/refresh/", API_URL), {
     method: "POST",
     headers: backendHeaders(request, { "content-type": "application/json" }),
     body: JSON.stringify({ refresh }),

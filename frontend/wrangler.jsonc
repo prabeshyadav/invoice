@@ -1,6 +1,6 @@
-// Next.js on Cloudflare Workers via OpenNext (`npm run deploy`). Django is the
-// private invoice-backend Worker (../cloudflare/backend), reached through the
-// BACKEND service binding; see backendFetch in lib/session.ts.
+// Next.js on Cloudflare Workers via OpenNext (`npm run deploy`). Django runs on
+// Render (../render.yaml) and answers only requests carrying the PROXY_SECRET
+// Worker secret (`npx wrangler secret put PROXY_SECRET`).
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "invoice-frontend",
@@ -9,13 +9,9 @@
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
   "observability": { "enabled": true },
-  "services": [
-    { "binding": "WORKER_SELF_REFERENCE", "service": "invoice-frontend" },
-    { "binding": "BACKEND", "service": "invoice-backend" }
-  ],
+  "services": [{ "binding": "WORKER_SELF_REFERENCE", "service": "invoice-frontend" }],
   "vars": {
-    // Only its host matters on Cloudflare (Django's ALLOWED_HOSTS).
-    "API_URL": "http://backend",
+    "API_URL": "https://invoice-backend.onrender.com",
     "COOKIE_SECURE": "true"
   }
 }

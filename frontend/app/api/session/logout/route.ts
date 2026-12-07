@@ -2,7 +2,6 @@ import { NextResponse, type NextRequest } from "next/server";
 import {
   API_URL,
   REFRESH_COOKIE,
-  backendFetch,
   backendHeaders,
   clearSessionCookies,
   forbidden,
@@ -15,7 +14,7 @@ export async function POST(request: NextRequest) {
    * Logout still clears the cookies if Django can't be reached. */
   const refresh = request.cookies.get(REFRESH_COOKIE)?.value;
   if (refresh) {
-    await backendFetch(new URL("/api/auth/token/blacklist/", API_URL), {
+    await fetch(new URL("/api/auth/token/blacklist/", API_URL), {
       method: "POST",
       headers: backendHeaders(request, { "content-type": "application/json" }),
       body: JSON.stringify({ refresh }),

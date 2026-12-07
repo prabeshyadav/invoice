@@ -12,7 +12,6 @@ import {
   ACCESS_COOKIE,
   API_URL,
   REFRESH_COOKIE,
-  backendFetch,
   backendHeaders,
   clearSessionCookies,
   forbidden,
@@ -45,7 +44,7 @@ async function proxy(
     const headers = backendHeaders(request);
     if (contentType) headers.set("content-type", contentType);
     if (access) headers.set("authorization", `Bearer ${access}`);
-    return backendFetch(target, { method: request.method, headers, body });
+    return fetch(target, { method: request.method, headers, body });
   };
 
   let upstream = await send(request.cookies.get(ACCESS_COOKIE)?.value);
