@@ -1,0 +1,46 @@
+// Django API (repo-root Dockerfile) in a Cloudflare Container. Private: no
+// workers.dev URL; only the frontend Worker reaches it, via its BACKEND service
+// binding. Set secrets with `npx wrangler secret put <NAME>` (see README).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "invoice-backend",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "containers": [
+    {
+      "class_name": "Backend",
+      "image": "../../Dockerfile",
+      "image_build_context": "../..",
+      "instance_type": "basic",
+      // One instance: throttle counters live in its memory (no Redis here).
+      "max_instances": 1
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "BACKEND", "class_name": "Backend" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Backend"] }],
+  // Replaces Celery beat: once a day (UTC), like CELERY_BEAT_SCHEDULE.
+  "triggers": { "crons": ["0 8 * * *"] },
+  "secrets": {
+    "required": ["SECRET_KEY", "DATABASE_URL", "CRON_SECRET", "EMAIL_HOST_USER", "EMAIL_HOST_PASSWORD"]
+  },
+  // Every string var and secret is passed to Django as an environment variable.
+  "vars": {
+    "DEBUG": "False",
+    "ALLOWED_HOSTS": "backend",
+    "CELERY_TASK_ALWAYS_EAGER": "True",
+    // One process so the in-memory throttle cache is shared by all requests.
+    "GUNICORN_WORKERS": "1",
+    "GUNICORN_CMD_ARGS": "--threads 4",
+    "GUNICORN_TIMEOUT": "120",
+    "TRUSTED_PROXY_COUNT": "1",
+    "FRONTEND_URL": "https://invoice-frontend.example.workers.dev",
+    "EMAIL_HOST": "smtp.gmail.com",
+    "EMAIL_PORT": "587",
+    "DEFAULT_FROM_EMAIL": ""
+  }
+}

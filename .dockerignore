@@ -14,3 +14,5 @@ Archive.zip
 staticfiiles/
 # Keep the backend image lean: the Next.js app ships in its own image.
 frontend/
+# Cloudflare Worker wrapper (its node_modules) is not part of the image.
+cloudflare/
