@@ -285,6 +285,8 @@ EMAIL_HOST = os.environ.get('EMAIL_HOST', 'smtp.gmail.com')
 EMAIL_PORT = int(os.environ.get('EMAIL_PORT', 587))
 EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
+# Seconds. Without it an unreachable SMTP server blocks the request (or task) forever.
+EMAIL_TIMEOUT = int(os.environ.get('EMAIL_TIMEOUT', 30))
 DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', '')
 
 # Public URL of the Next.js app; links in password-reset and verification emails point here.
