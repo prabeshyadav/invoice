@@ -1,0 +1,16 @@
+// Daily trigger for Django's due-date reminders, standing in for Celery beat
+// (Render's free plan has no cron jobs or workers). No public URL. Secrets:
+// CRON_SECRET and PROXY_SECRET, the same values as on Render.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "invoice-cron",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  // Once a day (UTC), like CELERY_BEAT_SCHEDULE: reminders match an exact due date.
+  "triggers": { "crons": ["0 8 * * *"] },
+  "secrets": { "required": ["CRON_SECRET", "PROXY_SECRET"] },
+  "vars": { "API_URL": "https://invoice-backend.onrender.com" }
+}

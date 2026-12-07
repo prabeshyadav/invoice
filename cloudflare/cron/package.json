@@ -1,16 +1,12 @@
 {
-  "name": "invoice-backend-worker",
+  "name": "invoice-cron-worker",
   "private": true,
   "scripts": {
-    "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "check": "wrangler types && tsc --noEmit"
   },
   "devDependencies": {
     "typescript": "^5.9.3",
     "wrangler": "^4.171.1"
-  },
-  "dependencies": {
-    "@cloudflare/containers": "^0.3.7"
   }
 }
