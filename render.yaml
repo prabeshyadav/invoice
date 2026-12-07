@@ -1,3 +1,7 @@
+# Django API on Render's free plan, behind the Next.js frontend on Cloudflare
+# Workers (README → "Cloudflare + Render deployment"). PostgreSQL is external
+# (Neon): Render's free database is deleted after 30 days. There is no Redis or
+# Celery worker: tasks run inline, and the cloudflare/cron Worker replaces beat.
 services:
   - type: web
     name: invoice-backend
@@ -10,19 +14,30 @@ services:
       - key: DEBUG
         value: "False"
       - key: ALLOWED_HOSTS
-        value: "*"
-      - key: EMAIL_VERIFICATION_REQUIRED
-        value: "False"
+        value: ".onrender.com"
       - key: SECRET_KEY
         generateValue: true
+      - key: CELERY_TASK_ALWAYS_EAGER
+        value: "True"
+      # One process in 512 MB; it also shares the in-memory throttle cache.
+      - key: GUNICORN_WORKERS
+        value: "1"
+      - key: GUNICORN_CMD_ARGS
+        value: "--threads 4"
+      - key: GUNICORN_TIMEOUT
+        value: "120"
+      # Only requests with X-Proxy-Secret (the frontend, the cron Worker) get in.
+      - key: PROXY_SECRET
+        sync: false
+      - key: CRON_SECRET
+        sync: false
       - key: DATABASE_URL
-        fromDatabase:
-          name: invoice-db
-          property: connectionString
-
-databases:
-  - name: invoice-db
-    plan: free
-    region: oregon
-    databaseName: invoice
-    user: invoice
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: EMAIL_HOST_USER
+        sync: false
+      - key: EMAIL_HOST_PASSWORD
+        sync: false
+      - key: DEFAULT_FROM_EMAIL
+        sync: false
