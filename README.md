@@ -172,41 +172,45 @@ balancer) in front of the frontend port; it forwards `/api/*` to Django.
    `docker compose -f docker-compose.prod.yml exec backend python manage.py check --deploy`
    (`security.W008` is expected: HTTPS redirects belong to the reverse proxy).
 
-## Cloudflare deployment
+## Cloudflare + Render deployment
 
-Everything runs on Cloudflare Workers except the database:
+A free setup: the frontend on Cloudflare Workers, Django on Render.
 
 - `frontend/` is a Worker built with OpenNext (`npm run deploy`). That build
-  turns off Cache Components, which hang on Workers.
-- `cloudflare/backend/` is a private Worker (no public URL) that runs the
-  repo-root `Dockerfile` (Django and gunicorn) in a Cloudflare Container. The
-  frontend reaches it only through its `BACKEND` service binding.
-- PostgreSQL is external (for example Neon), because a container's disk is
-  wiped when it sleeps.
+  turns off Cache Components, which hang on Workers. `API_URL` in
+  `frontend/wrangler.jsonc` points at the Render service.
+- `render.yaml` runs the repo-root `Dockerfile` on Render's free plan.
+  PostgreSQL is external (for example Neon), because Render's free database is
+  deleted after 30 days.
+- The backend URL is public, so Django answers only requests that carry
+  `X-Proxy-Secret: $PROXY_SECRET` (`management/middleware.py`). Only
+  `/api/health/` is open, for Render's health check. The frontend adds the
+  header in `backendHeaders`.
 - There is no Redis and no Celery worker. `CELERY_TASK_ALWAYS_EAGER` sends
-  email inside the request. A Cron Trigger (08:00 UTC) replaces beat: it POSTs
-  to `/api/internal/due-date-reminders/` with `X-Cron-Secret: $CRON_SECRET`.
+  email inside the request. The `cloudflare/cron` Worker replaces beat: every
+  day at 08:00 UTC it POSTs to `/api/internal/due-date-reminders/` with
+  `X-Cron-Secret`.
 
-Containers need the Workers Paid plan ($5/month). The container sleeps after
-15 idle minutes, and the first request after that takes a few seconds while it
-starts and runs migrations.
+Render's free service sleeps after 15 idle minutes, and the next request can
+take about a minute.
 
-1. `cd cloudflare/backend && npm ci && npx wrangler login`
-2. Put `SECRET_KEY`, `CRON_SECRET`, `DATABASE_URL` (with `?sslmode=require`),
-   `EMAIL_HOST_USER` and `EMAIL_HOST_PASSWORD` in a git-ignored
-   `.secrets.production.json`, then run
-   `npx wrangler deploy --secrets-file .secrets.production.json`.
-   Use JSON: the dotenv format expands `$` inside values.
-3. `cd frontend && npm ci && npm run deploy`, then set `FRONTEND_URL` in
-   `cloudflare/backend/wrangler.jsonc` to the printed URL (email links use it)
-   and run `npx wrangler deploy` there again.
+Secrets (the same value wherever a name repeats):
 
-Non-secret settings (`EMAIL_HOST`, `DEFAULT_FROM_EMAIL` and so on) are `vars` in
-`cloudflare/backend/wrangler.jsonc`. Every string var and secret is passed to
-Django as an environment variable. Logs: `npx wrangler tail` in either folder.
-For local testing, `npx wrangler dev` runs the container with Docker.
-Wrangler then reads only the secrets listed in `secrets.required` from
-`.dev.vars`. Pass anything else with `--var NAME:value`.
+| Where | Secrets |
+|---|---|
+| Render | `PROXY_SECRET`, `CRON_SECRET`, `DATABASE_URL` (with `?sslmode=require`), `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `DEFAULT_FROM_EMAIL`, `FRONTEND_URL` |
+| `frontend` Worker | `PROXY_SECRET` |
+| `cloudflare/cron` Worker | `PROXY_SECRET`, `CRON_SECRET` |
+
+1. Create the Render service from `render.yaml` (Dashboard → New → Blueprint)
+   and fill in the secrets it asks for.
+2. `cd frontend && npm ci && npx wrangler login && npm run deploy`, then
+   `npx wrangler secret put PROXY_SECRET`. Set `FRONTEND_URL` on Render to the
+   printed URL, because email links use it.
+3. `cd cloudflare/cron && npm ci && npx wrangler deploy`, then
+   `npx wrangler secret put CRON_SECRET` and `npx wrangler secret put PROXY_SECRET`.
+
+Logs: Render's dashboard, and `npx wrangler tail` in either Worker folder.
 
 ## URLs
 
