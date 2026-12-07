@@ -15,5 +15,6 @@ urlpatterns = [
     path('api/auth/verify-email/', auth_views.VerifyEmailView.as_view(), name='api-verify-email'),
     path('api/auth/verify-email/resend/', auth_views.ResendVerificationView.as_view(), name='api-verify-email-resend'),
     path('api/health/', auth_views.HealthView.as_view(), name='api-health'),
+    path('api/internal/due-date-reminders/', auth_views.DueDateRemindersView.as_view(), name='api-due-date-reminders'),
     path('api/', include(api_router.urls)),
 ]

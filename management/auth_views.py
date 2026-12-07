@@ -1,7 +1,11 @@
-"""Throttled auth endpoints (login, register, email verification, password reset) and the health check."""
+"""Throttled auth endpoints (login, register, email verification, password reset), the health check and the cron hook."""
 
+import hmac
+
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.db import connection
+from django.http import Http404
 from rest_framework import permissions
 from rest_framework.response import Response
 from rest_framework.settings import api_settings
@@ -10,6 +14,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 
 from . import account
 from .api import RegisterView
+from .tasks import send_due_date_reminders
 from .throttling import IdentifierRateThrottle
 
 # Default IP/user/scope throttles plus the per-username/email one.
@@ -102,3 +107,18 @@ class HealthView(APIView):
         except Exception:
             return Response({'status': 'error', 'database': 'unavailable'}, status=503)
         return Response({'status': 'ok'})
+
+
+class DueDateRemindersView(APIView):
+    """Runs the daily due-date reminders for the Cloudflare cron trigger, which
+    replaces Celery beat there (cloudflare/backend). 404 unless CRON_SECRET is
+    set and the X-Cron-Secret header matches it."""
+
+    permission_classes = [permissions.AllowAny]
+    authentication_classes = []
+
+    def post(self, request):
+        given = request.headers.get('X-Cron-Secret', '')
+        if not settings.CRON_SECRET or not hmac.compare_digest(given.encode(), settings.CRON_SECRET.encode()):
+            raise Http404
+        return Response({'queued': send_due_date_reminders()})

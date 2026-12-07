@@ -261,6 +261,11 @@ from celery.schedules import crontab
 
 CELERY_BROKER_URL = os.environ.get('CELERY_BROKER_URL') or os.environ.get('REDIS_URL', 'redis://redis:6379/0')
 CELERY_TIMEZONE = TIME_ZONE
+# Run tasks inline instead of through a broker. The Cloudflare deployment
+# (cloudflare/backend) has no Redis or worker; its cron trigger replaces beat
+# by POSTing to /api/internal/due-date-reminders/ with X-Cron-Secret.
+CELERY_TASK_ALWAYS_EAGER = env_bool('CELERY_TASK_ALWAYS_EAGER', False)
+CRON_SECRET = os.environ.get('CRON_SECRET', '')
 
 # Unpaid invoices get one reminder email this many days before their due date.
 REMINDER_DAYS_BEFORE_DUE = int(os.environ.get('REMINDER_DAYS_BEFORE_DUE', 3))

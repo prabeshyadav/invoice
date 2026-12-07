@@ -238,6 +238,50 @@ class DueDateReminderTests(TestCase):
             self.assertTrue(callable(import_string(entry['task'])), entry['task'])
 
 
+class DueDateRemindersEndpointTests(TestCase):
+    """The Cloudflare cron trigger's replacement for Celery beat."""
+
+    url = '/api/internal/due-date-reminders/'
+
+    def setUp(self):
+        cache.clear()
+
+    def _post(self, **headers):
+        with patch('management.auth_views.send_due_date_reminders', return_value=2) as run:
+            res = APIClient().post(self.url, **headers)
+        return res, run
+
+    @override_settings(CRON_SECRET='')
+    def test_hidden_when_no_secret_is_configured(self):
+        res, run = self._post(HTTP_X_CRON_SECRET='')
+        self.assertEqual(res.status_code, 404)
+        run.assert_not_called()
+
+    @override_settings(CRON_SECRET='cron-secret')
+    def test_wrong_or_missing_secret_is_404(self):
+        for headers in ({}, {'HTTP_X_CRON_SECRET': 'nope'}):
+            res, run = self._post(**headers)
+            self.assertEqual(res.status_code, 404)
+            run.assert_not_called()
+
+    @override_settings(CRON_SECRET='cron-secret')
+    def test_runs_reminders_with_secret(self):
+        res, run = self._post(HTTP_X_CRON_SECRET='cron-secret')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json(), {'queued': 2})
+        run.assert_called_once_with()
+
+    @override_settings(CRON_SECRET='cron-secret')
+    def test_logged_in_user_without_secret_is_404(self):
+        user = User.objects.create_user('cron-user', password='pw-123456')
+        client = APIClient()
+        client.force_authenticate(user)
+        with patch('management.auth_views.send_due_date_reminders') as run:
+            res = client.post(self.url)
+        self.assertEqual(res.status_code, 404)
+        run.assert_not_called()
+
+
 class OwnerIsolationTests(TestCase):
     """User B must never see or touch user A's data."""
 
