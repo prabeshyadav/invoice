@@ -71,6 +71,7 @@ CRISPY_TEMPLATE_PACK = 'bootstrap4'
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
+    'management.middleware.ProxySecretMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -266,6 +267,8 @@ CELERY_TIMEZONE = TIME_ZONE
 # by POSTing to /api/internal/due-date-reminders/ with X-Cron-Secret.
 CELERY_TASK_ALWAYS_EAGER = env_bool('CELERY_TASK_ALWAYS_EAGER', False)
 CRON_SECRET = os.environ.get('CRON_SECRET', '')
+# Set where the backend has a public URL (Render): see management/middleware.py.
+PROXY_SECRET = os.environ.get('PROXY_SECRET', '')
 
 # Unpaid invoices get one reminder email this many days before their due date.
 REMINDER_DAYS_BEFORE_DUE = int(os.environ.get('REMINDER_DAYS_BEFORE_DUE', 3))

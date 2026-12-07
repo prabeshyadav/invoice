@@ -1194,3 +1194,30 @@ class InvoiceActivityAndFeaturesTests(TestCase):
 
 
 
+
+
+class ProxySecretMiddlewareTests(TestCase):
+    """A publicly hosted backend (Render) answers only the Next.js proxy."""
+
+    def setUp(self):
+        cache.clear()
+
+    def _login(self, **headers):
+        return APIClient().post('/api/auth/token/', {'username': 'x', 'password': 'y'}, **headers)
+
+    @override_settings(PROXY_SECRET='proxy-secret')
+    def test_requests_without_the_secret_are_404(self):
+        for headers in ({}, {'HTTP_X_PROXY_SECRET': 'nope'}):
+            self.assertEqual(self._login(**headers).status_code, 404)
+
+    @override_settings(PROXY_SECRET='proxy-secret')
+    def test_requests_with_the_secret_reach_django(self):
+        self.assertEqual(self._login(HTTP_X_PROXY_SECRET='proxy-secret').status_code, 401)
+
+    @override_settings(PROXY_SECRET='proxy-secret')
+    def test_health_check_stays_open_for_the_host(self):
+        self.assertEqual(APIClient().get('/api/health/').status_code, 200)
+
+    @override_settings(PROXY_SECRET='')
+    def test_everything_is_open_when_no_secret_is_set(self):
+        self.assertEqual(self._login().status_code, 401)
