@@ -1,0 +1,21 @@
+// Next.js on Cloudflare Workers via OpenNext (`npm run deploy`). Django is the
+// private invoice-backend Worker (../cloudflare/backend), reached through the
+// BACKEND service binding; see backendFetch in lib/session.ts.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "invoice-frontend",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+  "observability": { "enabled": true },
+  "services": [
+    { "binding": "WORKER_SELF_REFERENCE", "service": "invoice-frontend" },
+    { "binding": "BACKEND", "service": "invoice-backend" }
+  ],
+  "vars": {
+    // Only its host matters on Cloudflare (Django's ALLOWED_HOSTS).
+    "API_URL": "http://backend",
+    "COOKIE_SECURE": "true"
+  }
+}
