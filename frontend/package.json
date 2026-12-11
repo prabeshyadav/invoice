@@ -26,5 +26,16 @@
     "tailwindcss": "^4",
     "typescript": "^5",
     "wrangler": "^4.171.1"
+  },
+  "overrides": {
+    "eslint": {
+      "cross-spawn": "^7.1.2"
+    },
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "^11.0.12"
+    },
+    "@node-minify/terser": {
+      "terser": "^5.51.4"
+    }
   }
 }
