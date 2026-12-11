@@ -191,6 +191,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         items_data = validated_data.pop('tableitems_set', None)
         old_status = instance.status
+        status_supplied = 'status' in validated_data
         with _duplicate_number_as_400():
             for attr, value in validated_data.items():
                 setattr(instance, attr, value)
@@ -200,6 +201,13 @@ class InvoiceSerializer(serializers.ModelSerializer):
                 for item_data in items_data:
                     item_data.pop('invoice', None)
                     TableItems.objects.create(invoice=instance, **item_data)
+            # Drop prefetched rows so the checks below see the new line items.
+            instance._prefetched_objects_cache = {}
+            # Editing the totals of a paid invoice can leave the recorded payments
+            # short. Hand-marked paid invoices (no payments at all) keep their
+            # status: the total is treated as collected outside the app.
+            if old_status == 'paid' and not status_supplied and instance.payments.exists():
+                instance.reopen_if_underpaid()
             if old_status != instance.status:
                 InvoiceActivity.objects.create(
                     invoice=instance,
