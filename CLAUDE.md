@@ -23,6 +23,20 @@ docker compose up -d --build frontend                # rebuild the UI after fron
 
 Frontend checks (run from `frontend/`): `npm ci`, then `./node_modules/.bin/eslint lib components app` and `npm run build`.
 
+## Backend checks without Docker
+
+Use these when the Docker daemon isn't running. The tests need neither Docker nor Redis: the test DB is in-memory SQLite and Celery calls are patched. One-time setup (`.venv` is git-ignored): `uv venv -p 3.12 .venv && uv pip install --python .venv/bin/python -r requirements.txt django-stubs djangorestframework-stubs`.
+
+```bash
+source .venv/bin/activate
+DEBUG=True python manage.py test management                        # all backend tests (~8s)
+DEBUG=True python manage.py test management.tests.<Class>.<test>   # one test
+pyright <changed files>                                            # type check
+uvx ruff check <changed files>                                     # lint; no --fix on whole files
+```
+
+- pyright and ruff both start from a baseline of existing errors (about 186 and 142). pyright's are mostly Django/DRF false positives (`response.data`, `.id`, reverse relations). Fix only new errors in code you changed.
+
 ## Layout
 
 | Path | What |

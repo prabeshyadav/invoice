@@ -206,6 +206,8 @@ class InvoiceSerializer(serializers.ModelSerializer):
                     activity_type='status',
                     message=f'Status marked as {instance.get_status_display()}',
                 )
+        # Drop prefetched line items / activities so the serialized response reflects the update.
+        instance._prefetched_objects_cache = {}
         return instance
 
 

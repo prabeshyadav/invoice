@@ -12,14 +12,15 @@ export const selectCls = `${control} cursor-pointer pr-8`;
 export const textareaCls = control.replace("h-10", "min-h-24 py-2");
 
 const btn =
-  "inline-flex h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-4 text-sm font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50";
+  "inline-flex h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-4 text-sm font-medium transition-all duration-150 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50";
 
-export const btnPrimary = `${btn} bg-accent text-white shadow-xs shadow-accent/25 hover:bg-accent-dark active:bg-accent-dark`;
-export const btnSecondary = `${btn} border border-line bg-white text-ink-2 shadow-2xs hover:border-slate-300 hover:bg-slate-50/80 active:bg-slate-100`;
+export const btnPrimary = `${btn} bg-gradient-to-b from-indigo-500 to-indigo-600 text-white shadow-sm shadow-indigo-500/25 ring-1 ring-inset ring-white/15 hover:from-indigo-600 hover:to-indigo-700 hover:shadow-md hover:shadow-indigo-500/25`;
+export const btnSecondary = `${btn} border border-line bg-white text-ink-2 shadow-2xs hover:border-slate-300 hover:bg-slate-50/90 active:bg-slate-100`;
 export const btnGhost = `${btn} text-muted hover:bg-slate-100 hover:text-ink`;
 export const btnDanger = `${btn} border border-rose-200 bg-white text-rose-600 shadow-2xs hover:border-rose-300 hover:bg-rose-50/80 active:bg-rose-100`;
 
-export const card = "rounded-xl border border-line bg-surface shadow-2xs";
+export const card =
+  "rounded-2xl border border-line/80 bg-surface shadow-[0_1px_2px_rgba(15,23,42,0.04),0_6px_16px_rgba(15,23,42,0.02)]";
 
 /* ── Layout ─────────────────────────────────────────────────────────────── */
 
@@ -35,22 +36,22 @@ export function PageHeader({
   actions?: ReactNode;
 }) {
   return (
-    <div className="mb-6">
+    <div className="mb-7">
       {back && (
         <Link
           href={back.href}
-          className="mb-3 inline-flex items-center gap-1 text-[13px] font-medium text-muted hover:text-ink"
+          className="mb-3 inline-flex items-center gap-1.5 rounded-full border border-line bg-white/80 px-3 py-1 text-[12px] font-medium text-muted shadow-2xs transition hover:border-slate-300 hover:text-ink"
         >
-          <Icon name="arrow_back" className="text-[16px]" />
+          <Icon name="arrow_back" className="text-[15px]" />
           {back.label}
         </Link>
       )}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="truncate text-2xl font-semibold tracking-tight text-ink">{title}</h1>
+          <h1 className="truncate text-[26px] font-semibold tracking-tight text-ink">{title}</h1>
           {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
         </div>
-        {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+        {actions && <div className="flex flex-wrap items-center gap-2.5">{actions}</div>}
       </div>
     </div>
   );
@@ -238,29 +239,43 @@ export function StatCard({
   href?: string;
 }) {
   const toneCls = {
-    accent: "bg-accent-soft text-accent",
-    success: "bg-emerald-50 text-success",
-    warning: "bg-amber-50 text-warning",
-    danger: "bg-red-50 text-danger",
+    accent: "bg-accent-soft text-accent ring-indigo-600/10",
+    success: "bg-emerald-50 text-success ring-emerald-600/10",
+    warning: "bg-amber-50 text-warning ring-amber-600/10",
+    danger: "bg-red-50 text-danger ring-red-600/10",
   }[tone];
   const inner = (
-    <div className={`${card} h-full p-5 transition-all duration-150 ${href ? "hover:border-slate-300 hover:shadow-xs" : ""}`}>
+    <div
+      className={`${card} group relative h-full overflow-hidden p-5 transition-all duration-200 ${
+        href ? "hover:-translate-y-0.5 hover:border-slate-300/90 hover:shadow-md" : ""
+      }`}
+    >
       <div className="flex items-center justify-between">
         <p className="text-[13px] font-medium text-muted">{label}</p>
-        <span className={`flex h-8 w-8 items-center justify-center rounded-lg ${toneCls}`}>
-          <Icon name={icon} className="text-[18px]" />
+        <span className={`flex h-9 w-9 items-center justify-center rounded-xl ring-1 ring-inset ${toneCls}`}>
+          <Icon name={icon} className="text-[19px]" />
         </span>
       </div>
       <p className="tabular mt-3 text-2xl font-bold tracking-tight text-ink">{value}</p>
-      {hint && <p className="mt-1.5 text-xs text-muted">{hint}</p>}
+      {hint && (
+        <p className="mt-1.5 flex items-center justify-between text-xs text-muted">
+          <span>{hint}</span>
+          {href && (
+            <Icon
+              name="arrow_forward"
+              className="text-[14px] text-faint opacity-0 transition-all group-hover:translate-x-0.5 group-hover:text-accent group-hover:opacity-100"
+            />
+          )}
+        </p>
+      )}
     </div>
   );
   return href ? <Link href={href}>{inner}</Link> : inner;
 }
 
-export const th = "px-5 py-3 text-left text-xs font-medium uppercase tracking-wide text-faint";
+export const th = "bg-slate-50/70 px-5 py-3 text-left text-[11px] font-semibold uppercase tracking-wider text-faint";
 export const td = "px-5 py-3.5 text-sm";
-export const trLink = "cursor-pointer border-t border-line-soft transition-colors hover:bg-slate-50/80";
+export const trLink = "cursor-pointer border-t border-line-soft transition-colors hover:bg-indigo-50/30";
 
 export function SearchInput({
   value,

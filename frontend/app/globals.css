@@ -22,7 +22,7 @@
   --color-faint: #94a3b8;
   --color-line: #e2e8f0;
   --color-line-soft: #f1f5f9;
-  --color-canvas: #f6f7fb;
+  --color-canvas: #f8fafc;
   --color-surface: #ffffff;
 
   --color-success: #059669;
@@ -31,7 +31,7 @@
 
   --animate-fade-in: fade-in 0.25s ease-out both;
   @keyframes fade-in {
-    from { opacity: 0; transform: translateY(4px); }
+    from { opacity: 0; transform: translateY(6px); }
     to { opacity: 1; transform: none; }
   }
 }
@@ -44,7 +44,11 @@ body {
   font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.55;
-  background: var(--color-canvas);
+  background-color: var(--color-canvas);
+  background-image:
+    radial-gradient(ellipse 80% 45% at 50% -10%, rgba(79, 70, 229, 0.06), transparent),
+    radial-gradient(ellipse 50% 40% at 100% 0%, rgba(124, 58, 237, 0.04), transparent);
+  background-attachment: fixed;
   color: var(--color-ink);
   -webkit-font-smoothing: antialiased;
   font-feature-settings: "cv11", "ss01";

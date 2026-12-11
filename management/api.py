@@ -26,6 +26,7 @@ from .serializers import (
     RegisterSerializer,
     SendEmailSerializer,
     TableItemsSerializer,
+    _duplicate_number_as_400,
 )
 from .pdf import render_to_pdf
 from .tasks import send_due_date_email, send_invoice_email
@@ -131,31 +132,32 @@ class InvoiceViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
         source = self.get_object()
         today = timezone.localdate()
         days_delta = (source.due_date - source.invoice_date).days if source.due_date >= source.invoice_date else 30
-        new_inv = Invoice.objects.create(
-            owner=request.user,
-            customer_name=source.customer_name,
-            invoice_number=new_invoice_number(request.user),
-            invoice_date=today,
-            due_date=today + timedelta(days=days_delta),
-            subject=f"{source.subject} (Copy)",
-            status='draft',
-            discount_percent=source.discount_percent,
-            tax_percent=source.tax_percent,
-            notes=source.notes,
-            terms=source.terms,
-        )
-        for item in source.tableitems_set.all():
-            TableItems.objects.create(
-                invoice=new_inv,
-                items_details=item.items_details,
-                quantity=item.quantity,
-                rate=item.rate,
+        with _duplicate_number_as_400():
+            new_inv = Invoice.objects.create(
+                owner=request.user,
+                customer_name=source.customer_name,
+                invoice_number=new_invoice_number(request.user),
+                invoice_date=today,
+                due_date=today + timedelta(days=days_delta),
+                subject=f"{source.subject} (Copy)",
+                status='draft',
+                discount_percent=source.discount_percent,
+                tax_percent=source.tax_percent,
+                notes=source.notes,
+                terms=source.terms,
             )
-        InvoiceActivity.objects.create(
-            invoice=new_inv,
-            activity_type='created',
-            message=f'Invoice {new_inv.invoice_number} created (duplicated from {source.invoice_number})',
-        )
+            for item in source.tableitems_set.all():
+                TableItems.objects.create(
+                    invoice=new_inv,
+                    items_details=item.items_details,
+                    quantity=item.quantity,
+                    rate=item.rate,
+                )
+            InvoiceActivity.objects.create(
+                invoice=new_inv,
+                activity_type='created',
+                message=f'Invoice {new_inv.invoice_number} created (duplicated from {source.invoice_number})',
+            )
         return Response(InvoiceSerializer(new_inv).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=['get'])
@@ -335,11 +337,13 @@ class DashboardViewSet(viewsets.ViewSet):
             m_billed = sum((inv.total for inv in m_invoices), Decimal('0'))
             m_collected = Decimal('0')
             for inv in invoices:
+                recorded = Decimal('0')
                 for p in inv.payments.all():
+                    recorded += p.amount
                     if p.payment_date.year == y and p.payment_date.month == m:
                         m_collected += p.amount
-                if inv.status == 'paid' and not inv.payments.exists() and inv.invoice_date.year == y and inv.invoice_date.month == m:
-                    m_collected += inv.total
+                if inv.status == 'paid' and inv.invoice_date.year == y and inv.invoice_date.month == m:
+                    m_collected += max(Decimal('0'), inv.total - recorded)
 
             trend_data.append({
                 'month': month_label,

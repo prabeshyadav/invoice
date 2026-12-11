@@ -116,6 +116,18 @@ class InvoiceApiTests(TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.data['results'][0]['sub_total'], '50.00')
 
+    def test_patch_line_items_returns_updated_totals(self):
+        customer = make_customer()
+        invoice = make_invoice(customer, 'KIT-101', items=((1, 100),))
+        res = self.client.patch(f'/api/invoices/{invoice.id}/', {
+            'line_items': [{'items_details': 'Updated', 'quantity': 3, 'rate': 50}],
+        }, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['sub_total'], '150.00')
+        self.assertEqual(res.data['total'], '150.00')
+        self.assertEqual(len(res.data['line_items']), 1)
+        self.assertEqual(res.data['line_items'][0]['items_details'], 'Updated')
+
 
 class MoneyTests(TestCase):
     def setUp(self):
@@ -184,11 +196,25 @@ class MoneyTests(TestCase):
         self.assertIn('Discount (10%)', pdf_html)
         self.assertIn('Tax (13%)', pdf_html)
         self.assertIn('11.70', pdf_html)
-        self.assertIn('NPR 101.70', pdf_html)
+        self.assertIn('AUD 101.70', pdf_html)
         email_html = render_to_string('email_templates/due_date_email.html', {
             'invoice': invoice, 'customer': self.customer,
         })
         self.assertIn('101.70', email_html)
+
+    def test_pdf_uses_customer_currency_and_no_hardcoded_bank_details(self):
+        aud_customer = make_customer(2, owner=self.customer.owner)
+        aud_customer.currency = 'AUD'
+        aud_customer.save(update_fields=['currency'])
+        invoice = make_invoice(aud_customer, 'KIT-202', items=((2, 50),))
+        pdf_html = render_to_string('invoice_pdf.html', {
+            'invoice_object': invoice, 'invoice_items': invoice.tableitems_set.all(),
+        })
+        self.assertIn('AUD 100.00', pdf_html)
+        self.assertNotIn('NPR', pdf_html)
+        self.assertNotIn('Nabil bank', pdf_html)
+        self.assertNotIn('Subarna Bhandari', pdf_html)
+        self.assertNotIn('kantipurinfotech.com', pdf_html)
 
 
 class DueDateReminderTests(TestCase):
@@ -630,14 +656,28 @@ class DashboardTests(TestCase):
 
     def test_query_count_is_constant(self):
         for n in range(3):
-            self._invoice(f'KIT-{101 + n}', 'sent', n, items=((1, 10), (2, 20)))
+            self._invoice(f'KIT-{101 + n}', 'paid' if n % 2 == 0 else 'sent', n, items=((1, 10), (2, 20)))
         with self.assertNumQueries(4):
             self._get()
         for n in range(3, 15):
-            self._invoice(f'KIT-{101 + n}', 'sent', n, items=((1, 10), (2, 20)))
+            self._invoice(f'KIT-{101 + n}', 'paid' if n % 2 == 0 else 'sent', n, items=((1, 10), (2, 20)))
         with self.assertNumQueries(4):
             res = self._get()
         self.assertEqual(res.data['invoice_count'], 15)
+
+    def test_monthly_trend_includes_manual_paid_remainder(self):
+        inv = self._invoice('KIT-101', 'sent', 5, items=((1, 100),))
+        inv.invoice_date = DASHBOARD_TODAY
+        inv.save(update_fields=['invoice_date'])
+        Payment.objects.create(
+            owner=self.owner, invoice=inv, amount=Decimal('40.00'), payment_date=DASHBOARD_TODAY
+        )
+        inv.status = 'paid'
+        inv.save(update_fields=['status'])
+        trend = self._get().data['monthly_trend']
+        current = trend[-1]
+        self.assertEqual(current['billed'], '100.00')
+        self.assertEqual(current['collected'], '100.00')
 
 
 @override_settings(FRONTEND_URL='http://app.test')
@@ -912,6 +952,20 @@ class InvoiceDuplicateApiTests(TestCase):
         other_client.force_authenticate(user=other_user)
         res = other_client.post(f'/api/invoices/{self.invoice.id}/duplicate/')
         self.assertEqual(res.status_code, 404)
+
+    def test_duplicate_runs_inside_atomic_transaction(self):
+        from django.db import connection
+        in_atomic = []
+        from management.utils import new_invoice_number as real_new_number
+
+        def spy(owner):
+            in_atomic.append(connection.in_atomic_block)
+            return real_new_number(owner)
+
+        with patch('management.api.new_invoice_number', side_effect=spy):
+            res = self.client.post(f'/api/invoices/{self.invoice.id}/duplicate/')
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(in_atomic, [True])
 
 
 class PaymentApiTests(TestCase):

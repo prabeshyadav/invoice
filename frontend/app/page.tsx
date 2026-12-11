@@ -119,7 +119,14 @@ function DashboardBody() {
     <>
       <PageHeader
         title={`${greeting()}, ${username}`}
-        subtitle="Here's an overview of your billing."
+        subtitle={
+          <span className="flex flex-wrap items-center gap-2">
+            <span>Here&apos;s an overview of your billing.</span>
+            <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-ink-2">
+              {new Date().toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}
+            </span>
+          </span>
+        }
         actions={
           <>
             <Link href="/customers/new" className={btnSecondary}>

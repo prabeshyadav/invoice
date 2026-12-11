@@ -50,12 +50,12 @@ export default function AppShell({ children }: { children: ReactNode }) {
       )}
 
       <aside
-        className={`no-print fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-line bg-white transition-transform duration-200 lg:translate-x-0 ${
+        className={`no-print fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-line/80 bg-white/95 backdrop-blur-md transition-transform duration-200 lg:translate-x-0 ${
           sidebarOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
         <div className="flex h-16 items-center justify-between px-5">
-          <Link href="/">
+          <Link href="/" className="transition-opacity hover:opacity-90">
             <Logo />
           </Link>
           <button
@@ -71,14 +71,14 @@ export default function AppShell({ children }: { children: ReactNode }) {
         <div className="px-4 pb-2 pt-2">
           <Link
             href="/invoices/new"
-            className="flex h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-accent text-sm font-medium text-white shadow-sm shadow-accent/20 transition hover:bg-accent-dark"
+            className="flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-b from-indigo-500 to-indigo-600 text-sm font-medium text-white shadow-sm shadow-indigo-500/25 ring-1 ring-inset ring-white/15 transition-all hover:from-indigo-600 hover:to-indigo-700 hover:shadow-md hover:shadow-indigo-500/25 active:scale-[0.98]"
           >
             <Icon name="add" className="text-[18px]" />
             New invoice
           </Link>
         </div>
 
-        <nav className="flex flex-col gap-0.5 px-3 py-4" aria-label="Main">
+        <nav className="flex flex-col gap-1 px-3 py-4" aria-label="Main">
           {LINKS.map((l) => {
             const active = isActive(pathname, l.href);
             return (
@@ -86,10 +86,15 @@ export default function AppShell({ children }: { children: ReactNode }) {
                 key={l.href}
                 href={l.href}
                 aria-current={active ? "page" : undefined}
-                className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition ${
-                  active ? "bg-accent-soft text-accent" : "text-ink-2 hover:bg-slate-100 hover:text-ink"
+                className={`relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all ${
+                  active
+                    ? "bg-accent-soft/80 text-accent font-semibold shadow-2xs ring-1 ring-inset ring-indigo-600/10"
+                    : "text-ink-2 hover:bg-slate-100/80 hover:text-ink"
                 }`}
               >
+                {active && (
+                  <span className="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-accent" />
+                )}
                 <Icon name={l.icon} className={`text-[20px] ${active ? "text-accent" : "text-faint"}`} />
                 {l.label}
               </Link>
@@ -97,19 +102,19 @@ export default function AppShell({ children }: { children: ReactNode }) {
           })}
         </nav>
 
-        <div className="mt-auto border-t border-line p-3">
-          <div className="flex items-center gap-3 rounded-lg px-2 py-2">
+        <div className="mt-auto border-t border-line/80 p-3">
+          <div className="flex items-center gap-3 rounded-xl border border-line-soft bg-slate-50/70 px-3 py-2.5">
             <Avatar name={username} size="sm" />
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium text-ink">{username}</p>
-              <p className="text-xs text-muted">Signed in</p>
+              <p className="text-[11px] text-muted">Signed in</p>
             </div>
             <button
               type="button"
               onClick={logout}
               title="Log out"
               aria-label="Log out"
-              className="rounded-md p-1.5 text-muted transition hover:bg-red-50 hover:text-danger"
+              className="rounded-lg p-1.5 text-muted transition hover:bg-red-50 hover:text-danger"
             >
               <Icon name="logout" className="text-[18px]" />
             </button>

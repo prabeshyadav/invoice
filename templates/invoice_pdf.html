@@ -121,7 +121,7 @@
             
             <tr >
               <td rowspan="1" valign="top" style="padding: 5px 0px;text-align: center;word-wrap: break-word;"
-                class="pdf-item-row"> {{item.id}}
+                class="pdf-item-row"> {{ forloop.counter }}
               </td>
               <td rowspan="1" valign="top" style="padding: 5px 0px;" class="pdf-item-row">
                 <span style="white-space: pre-wrap;word-wrap: break-word;" class="pdf-item-desc"
@@ -149,36 +149,12 @@
        ">
           <tbody>
             <tr>
-              <td style="width:60%; vertical-align: top; text-align: left; padding:  0;">
-                <div class="payment-method">
-                  <p style="font-weight: 600;
-                 font-size: 16px; margin:0; padding:0;
-             ">Payment Method</p>
-                  <p style="font-size: 14px; color: #646464; margin-bottom: 5px; ">Bank Info</p>
-                  <div class="pdf-paymentdetails"
-                    style="font-size: 14px;font-weight: 400; margin: 0; padding: 0; line-height: 16px;">
-                    <span>Bank Name: &nbsp;</span><span>Nabil bank</span>
-                    <br>
-                    <span>Account No: &nbsp;</span><span>
-                      311001752165</span><br>
-                    <span>Account Name: &nbsp;</span><span style="padding-left: 50px;">Subarna Bhandari</span>
-                  </div>
-                  <p style="font-size: 14px; margin-bottom:  5px; color: #646464;">Esewa</p>
-                  <div class="pdf-paymentdetails"
-                    style="font-size: 14px;font-weight: 400; margin: 0; padding: 0; line-height: 16px;">
-                    <span>ID: &nbsp;</span><span>9844740360</span>
-                    <br>
-                    <span>Name: &nbsp;</span><span>
-                      Kantipur Infotech</span><br>
-                    <img src="https://kantipurinfotech.com/wp-content/uploads/2023/08/370531049_655343296563362_8120436854379412585_n-1.jpeg" style="height: 76px; width: 75px;">
-                  </div>
-                </div>
-              </td>
+              <td style="width:60%; vertical-align: top; text-align: left; padding: 0;"></td>
 
               <td style=" text-align: right;  vertical-align: top; width: 40%;  ">
                 <div style="padding: 5px 0;margin: 0;">
                   <span >Sub Total &nbsp;</span>
-                  <span id="pdf_subtotal" >NPR
+                  <span id="pdf_subtotal" >{{ invoice_object.customer_name.currency }}
                     {{invoice_object.sub_total}}</span>
                 </div>
                 <div style="padding: 5px 0; margin:0;">
@@ -190,23 +166,23 @@
                 </div>
                 <div style="padding:5px 0;margin: 0;">
                   <span >Tax ({{ invoice_object.tax_percent|floatformat:"-2" }}%) &nbsp;</span>
-                  <span id="pdf_tax">NPR
+                  <span id="pdf_tax">{{ invoice_object.customer_name.currency }}
                     {{ invoice_object.tax_amount }}</span>
                 </div>
                 <div style="padding: 5px 0; margin:0; border-top: 1px solid #eee;">
                   <span><b>Total &nbsp;</b></span>
-                  <span><b>NPR {{ invoice_object.total }}</b></span>
+                  <span><b>{{ invoice_object.customer_name.currency }} {{ invoice_object.total }}</b></span>
                 </div>
                 {% if invoice_object.amount_paid > 0 %}
                 <div style="padding: 5px 0; margin:0; color: #059669;">
                   <span>Amount Paid &nbsp;</span>
-                  <span>−NPR {{ invoice_object.amount_paid }}</span>
+                  <span>−{{ invoice_object.customer_name.currency }} {{ invoice_object.amount_paid }}</span>
                 </div>
                 {% endif %}
                 <div style="height:40px; background-color: #f7f7f7; width: 100%; padding:5px 0;margin: 0;"
                   class="pcs-balance">
                   <span><b>Balance Due &nbsp;</b></span>
-                  <span id="pdf_balance_due"><b>NPR {{ invoice_object.balance_due }}</b></span>
+                  <span id="pdf_balance_due"><b>{{ invoice_object.customer_name.currency }} {{ invoice_object.balance_due }}</b></span>
                 </div>
               </td>
 
