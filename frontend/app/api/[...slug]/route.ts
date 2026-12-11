@@ -19,6 +19,7 @@ import {
   refreshAccess,
   setAccessCookie,
 } from "@/lib/session";
+import { backendPath } from "@/lib/proxyPath";
 
 const BLOCKED = new Set(["auth/token", "auth/token/refresh", "auth/token/blacklist"]);
 const PASSTHROUGH_HEADERS = ["content-type", "content-disposition", "retry-after"];
@@ -28,7 +29,9 @@ async function proxy(
   { params }: { params: Promise<{ slug: string[] }> }
 ) {
   const { slug } = await params;
-  const path = slug.join("/");
+  // Normalise before the blocklist check; encoded dot segments would otherwise
+  // reach the token endpoints Django actually serves.
+  const path = backendPath(slug);
   if (BLOCKED.has(path)) {
     return NextResponse.json({ detail: "Not found." }, { status: 404 });
   }
