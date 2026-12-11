@@ -202,6 +202,18 @@ class MoneyTests(TestCase):
         })
         self.assertIn('101.70', email_html)
 
+    def test_pdf_bottom_amount_due_matches_balance_due(self):
+        invoice = make_invoice(self.customer, 'KIT-101', items=((1, 100),))
+        Payment.objects.create(
+            owner=self.customer.owner, invoice=invoice, amount=Decimal('40.00')
+        )
+        invoice.refresh_from_db()
+        pdf_html = render_to_string('invoice_pdf.html', {
+            'invoice_object': invoice, 'invoice_items': invoice.tableitems_set.all(),
+        })
+        self.assertIn('<span id="item_amount">AUD 60.00</span>', pdf_html)
+        self.assertIn('<span id="pdf_balance_due"><b>AUD 60.00</b></span>', pdf_html)
+
     def test_pdf_uses_customer_currency_and_no_hardcoded_bank_details(self):
         aud_customer = make_customer(2, owner=self.customer.owner)
         aud_customer.currency = 'AUD'
