@@ -63,11 +63,21 @@ export interface InvoiceActivity {
   created_at: string;
 }
 
+/* The customer's contact details, embedded in an invoice. */
+export interface InvoiceCustomer {
+  customer_display_name: string;
+  company_name: string;
+  email: string;
+  phone: string;
+  currency: string;
+}
+
 export interface Invoice {
   id: number;
   share_token: string;
   customer_name: number;
   customer_display_name: string;
+  customer: InvoiceCustomer;
   invoice_number: string;
   invoice_date: string;
   due_date: string;
@@ -93,14 +103,28 @@ export interface Invoice {
   balance_due: string;
 }
 
+/* A row of GET /invoices/: the list leaves out line items, payments and activity. */
+export type InvoiceSummary = Pick<
+  Invoice,
+  | "id"
+  | "share_token"
+  | "customer_name"
+  | "customer_display_name"
+  | "invoice_number"
+  | "invoice_date"
+  | "due_date"
+  | "subject"
+  | "status"
+  | "total"
+  | "amount_paid"
+  | "balance_due"
+  | "first_viewed_at"
+>;
+
+/* GET /invoices/status_counts/: invoices per display status, the list's ?status= values. */
+export type StatusCounts = Record<"all" | "draft" | "sent" | "partially_paid" | "paid" | "overdue", number>;
+
 export interface PublicInvoice extends Omit<Invoice, "customer_name"> {
-  customer: {
-    customer_display_name: string;
-    company_name: string;
-    email: string;
-    phone: string;
-    currency: string;
-  };
   organization: OrganizationProfile;
 }
 
@@ -126,9 +150,10 @@ export interface OrganizationProfile {
   invoice_notes: string;
 }
 
-interface Page<T> {
+export interface Page<T> {
   count: number;
   next: string | null;
+  previous: string | null;
   results: T[];
 }
 

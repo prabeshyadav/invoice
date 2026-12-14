@@ -13,7 +13,7 @@ import {
   formatMoney,
   listAll,
   type Customer,
-  type Invoice,
+  type InvoiceSummary,
 } from "@/lib/api";
 import CustomerForm, { type CustomerPayload } from "@/components/CustomerForm";
 import ConfirmModal from "@/components/ConfirmModal";
@@ -64,7 +64,7 @@ function CustomerDetailBody() {
   const router = useRouter();
   const toast = useToast();
   const [customer, setCustomer] = useState<Customer | null>(null);
-  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [invoices, setInvoices] = useState<InvoiceSummary[]>([]);
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -72,7 +72,7 @@ function CustomerDetailBody() {
   const [showDeleteModal, setShowDeleteModal] = useState(false);
 
   useEffect(() => {
-    Promise.all([apiFetch<Customer>(`/customers/${id}/`), listAll<Invoice>(`/invoices/?customer=${id}`)])
+    Promise.all([apiFetch<Customer>(`/customers/${id}/`), listAll<InvoiceSummary>(`/invoices/?customer=${id}`)])
       .then(([c, inv]) => {
         setCustomer(c);
         setInvoices(inv);
