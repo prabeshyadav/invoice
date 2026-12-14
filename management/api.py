@@ -5,7 +5,7 @@ import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 
-from django.db.models import Count, Exists, OuterRef, Q, QuerySet
+from django.db.models import Count, Q, QuerySet
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import permissions, status, viewsets
@@ -102,11 +102,8 @@ class AddCustomerViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
 
 
 class InvoiceViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
-    queryset = (
-        Invoice.objects.select_related('customer_name')
-        .prefetch_related('tableitems_set', 'payments')
-        .order_by('-id')
-    )
+    # Totals are stored on the invoice, so lists load no line items or payments.
+    queryset = Invoice.objects.select_related('customer_name').order_by('-id')
     serializer_class = InvoiceSerializer
     # Declared so the email actions can set it; None means no scoped limit.
     throttle_scope = None
@@ -120,9 +117,9 @@ class InvoiceViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
         if customer_id:
             queryset = queryset.filter(customer_name_id=customer_id)
         if self.action == 'retrieve':
-            # The activity log grows with every view of the share link; only the
-            # single invoice page shows it.
-            queryset = queryset.prefetch_related('activities')
+            # Only the single invoice page shows line items, payments and the
+            # activity log (which grows with every view of the share link).
+            queryset = queryset.prefetch_related('tableitems_set', 'payments', 'activities')
         return queryset
 
     def filter_queryset(self, queryset: QuerySet) -> QuerySet:
@@ -141,16 +138,15 @@ class InvoiceViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
         if wanted:
             if wanted not in DISPLAY_STATUSES:
                 raise ValidationError({'status': f'Must be one of: {", ".join(DISPLAY_STATUSES)}.'})
-            queryset, conditions = display_status_conditions(queryset, timezone.localdate(), (wanted,))
-            queryset = queryset.filter(conditions[wanted])
+            queryset = queryset.filter(display_status_conditions(timezone.localdate())[wanted])
         return queryset
 
     @action(detail=False, methods=['get'])
     def status_counts(self, request: Request) -> Response:
         """Invoice count per display status (the list's filter tabs), plus `all`."""
-        queryset, conditions = display_status_conditions(self.get_queryset(), timezone.localdate())
+        conditions = display_status_conditions(timezone.localdate())
         counts = {name: Count('pk', filter=condition) for name, condition in conditions.items()}
-        return Response(queryset.aggregate(all=Count('pk'), **counts))
+        return Response(self.get_queryset().aggregate(all=Count('pk'), **counts))
 
     def _pdf_context(self, invoice):
         profile, _ = OrganizationProfile.objects.get_or_create(
@@ -182,13 +178,10 @@ class InvoiceViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
                 notes=source.notes,
                 terms=source.terms,
             )
-            for item in source.tableitems_set.all():
-                TableItems.objects.create(
-                    invoice=new_inv,
-                    items_details=item.items_details,
-                    quantity=item.quantity,
-                    rate=item.rate,
-                )
+            new_inv.replace_line_items(
+                {'items_details': item.items_details, 'quantity': item.quantity, 'rate': item.rate}
+                for item in source.tableitems_set.all()
+            )
             InvoiceActivity.objects.create(
                 invoice=new_inv,
                 activity_type='created',
@@ -315,44 +308,26 @@ def display_status(invoice, today):
 DISPLAY_STATUSES = ('draft', 'sent', 'partially_paid', 'paid', 'overdue')
 
 
-def display_status_conditions(
-    queryset: QuerySet[Invoice], today: date, statuses: tuple[str, ...] = DISPLAY_STATUSES
-) -> tuple[QuerySet[Invoice], dict[str, Q]]:
-    """display_status as one filter per status in `statuses`, for `queryset` annotated
-    with has_payments.
-
-    The one case SQL can't decide is "settled": the status isn't paid, but the payments
-    cover the total (the total was lowered, or the status was set back by hand). Totals
-    aren't stored, so those are found in Python, among the unpaid invoices that have
-    payments, and only when paid, overdue or partially_paid is asked for. That needs
-    line items and payments prefetched on `queryset`.
-    """
-    queryset = queryset.annotate(has_payments=Exists(Payment.objects.filter(invoice=OuterRef('pk'))))
-    settled = []
-    if {'paid', 'overdue', 'partially_paid'} & set(statuses):
-        settled = [
-            invoice.pk
-            for invoice in queryset.exclude(status='paid').filter(has_payments=True)
-            if display_status(invoice, today) == 'paid'
-        ]
-    unpaid = ~Q(status='paid') & ~Q(pk__in=settled)
+def display_status_conditions(today: date) -> dict[str, Q]:
+    """display_status as one filter per status, on the stored totals, step by step."""
+    paid = Q(status='paid') | Q(balance_due__lte=0, amount_paid__gt=0)
     not_due = Q(due_date__gte=today)
-    conditions = {
-        'draft': (Q(status='draft') | Q(status='') | Q(status__isnull=True)) & not_due & Q(has_payments=False),
-        'sent': Q(status='sent') & not_due & Q(has_payments=False),
-        'partially_paid': unpaid & not_due & Q(has_payments=True),
-        'paid': Q(status='paid') | Q(pk__in=settled),
-        'overdue': unpaid & Q(due_date__lt=today),
+    nothing_paid = Q(amount_paid=0)
+    return {
+        'paid': paid,
+        'overdue': ~paid & Q(due_date__lt=today),
+        'partially_paid': ~paid & not_due & Q(amount_paid__gt=0),
+        'draft': (Q(status='draft') | Q(status='') | Q(status__isnull=True)) & not_due & nothing_paid,
+        'sent': Q(status='sent') & not_due & nothing_paid,
     }
-    return queryset, {name: conditions[name] for name in statuses}
 
 
 class DashboardViewSet(viewsets.ViewSet):
     """GET /api/dashboard/: the owner's billing summary in one response.
 
     Three queries whatever the invoice count: customers count, invoices (with
-    customer), line items (prefetched). Totals use Invoice.total so they match
-    the invoice pages to the cent.
+    customer), payments (prefetched, for the monthly trend). Totals use the stored
+    Invoice.total so they match the invoice pages to the cent.
     """
 
     def list(self, request):
@@ -360,7 +335,7 @@ class DashboardViewSet(viewsets.ViewSet):
         invoices = list(
             Invoice.objects.filter(owner=request.user)
             .select_related('customer_name')
-            .prefetch_related('tableitems_set', 'payments')
+            .prefetch_related('payments')
             .order_by('-id')
         )
         customer_count = AddCustomer.objects.filter(owner=request.user).count()
@@ -484,7 +459,7 @@ class PublicInvoiceViewSet(viewsets.ViewSet):
         invoice = (
             Invoice.objects.filter(share_token=uuid_or_none(pk))
             .select_related('customer_name', 'owner')
-            .prefetch_related('tableitems_set', 'payments', 'activities')
+            .prefetch_related('tableitems_set')
             .first()
         )
         if not invoice:
@@ -513,7 +488,7 @@ class PublicInvoiceViewSet(viewsets.ViewSet):
         invoice = (
             Invoice.objects.filter(share_token=uuid_or_none(pk))
             .select_related('customer_name', 'owner')
-            .prefetch_related('tableitems_set', 'payments')
+            .prefetch_related('tableitems_set')
             .first()
         )
         if not invoice:

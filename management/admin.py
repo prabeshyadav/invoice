@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import AddCustomer, Invoice, Items, TableItems
+from .models import AddCustomer, Invoice, Items, TableItems, recalculate_invoice_totals
 
 
 @admin.register(AddCustomer)
@@ -29,3 +29,9 @@ class TableItemsAdmin(admin.ModelAdmin):
     list_display = ('items_details', 'invoice', 'quantity', 'rate')
     list_filter = ('invoice__owner',)
     list_select_related = ('invoice',)
+
+    def delete_queryset(self, request, queryset):
+        # "Delete selected" skips TableItems.delete(), which keeps invoice totals stored.
+        invoice_ids = set(queryset.values_list('invoice_id', flat=True))
+        super().delete_queryset(request, queryset)
+        recalculate_invoice_totals(*invoice_ids)
