@@ -16,6 +16,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import IntegrityError
+from django.db.models import F
 from django.db.models.signals import post_init
 from django.http import HttpRequest
 from django.template.loader import render_to_string
@@ -1453,6 +1454,32 @@ class PublicInvoiceApiTests(TestCase):
         self.assertEqual(res.data['amount_paid'], '40.00')
         self.assertNotIn(b'CHQ-4471', res.content)
         self.assertNotIn(b'slow payer', res.content)
+
+    def test_views_at_the_same_time_are_all_counted(self) -> None:
+        another_view = [True]
+
+        def another_view_lands(sender: type, instance: Invoice, **kwargs: object) -> None:
+            # Runs as this request loads the invoice: another customer's view finishes meanwhile.
+            if another_view and instance.pk == self.invoice.pk:
+                another_view.pop()
+                Invoice.objects.filter(pk=instance.pk).update(view_count=F('view_count') + 1)
+
+        post_init.connect(another_view_lands, sender=Invoice)
+        try:
+            res = self.client.get(f'/api/public-invoices/{self.invoice.share_token}/')
+        finally:
+            post_init.disconnect(another_view_lands, sender=Invoice)
+        self.assertEqual(res.status_code, 200)
+        self.invoice.refresh_from_db()
+        self.assertEqual(self.invoice.view_count, 2)
+        self.assertIsNotNone(self.invoice.first_viewed_at)
+
+    def test_first_view_time_is_kept(self) -> None:
+        first_seen = timezone.now() - timedelta(days=3)
+        Invoice.objects.filter(pk=self.invoice.pk).update(first_viewed_at=first_seen, view_count=4)
+        self.client.get(f'/api/public-invoices/{self.invoice.share_token}/')
+        self.invoice.refresh_from_db()
+        self.assertEqual((self.invoice.first_viewed_at, self.invoice.view_count), (first_seen, 5))
 
     def test_unauthenticated_client_with_invalid_token_gets_404(self):
         import uuid
