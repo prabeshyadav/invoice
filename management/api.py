@@ -5,7 +5,8 @@ import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 
-from django.db.models import Count, Q, QuerySet, Sum
+from django.db.models import Count, F, Q, QuerySet, Sum, Value
+from django.db.models.functions import Coalesce
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import permissions, status, viewsets
@@ -449,12 +450,11 @@ class PublicInvoiceViewSet(viewsets.ViewSet):
             return Response({'detail': 'Invoice not found.'}, status=status.HTTP_404_NOT_FOUND)
 
         now = timezone.now()
-        update_fields = ['view_count']
-        if not invoice.first_viewed_at:
-            invoice.first_viewed_at = now
-            update_fields.append('first_viewed_at')
-        invoice.view_count += 1
-        invoice.save(update_fields=update_fields)
+        # Counted in the database, so views at the same moment aren't lost.
+        Invoice.objects.filter(pk=invoice.pk).update(
+            view_count=F('view_count') + 1,
+            first_viewed_at=Coalesce('first_viewed_at', Value(now)),
+        )
 
         recent_view = invoice.activities.filter(activity_type='viewed').order_by('-created_at').first()
         if not recent_view or (now - recent_view.created_at).total_seconds() > 1800:
