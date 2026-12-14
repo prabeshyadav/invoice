@@ -5,20 +5,22 @@ import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 
+from django.db.models import Count, Exists, OuterRef, Q, QuerySet
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.generics import CreateAPIView
+from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.routers import DefaultRouter
 
 from .models import AddCustomer, Invoice, InvoiceActivity, Items, OrganizationProfile, Payment, TableItems, money
 from .serializers import (
     AddCustomerSerializer,
-    DashboardInvoiceSerializer,
     InvoiceSerializer,
+    InvoiceSummarySerializer,
     ItemsSerializer,
     OrganizationProfileSerializer,
     PaymentSerializer,
@@ -102,19 +104,53 @@ class AddCustomerViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
 class InvoiceViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
     queryset = (
         Invoice.objects.select_related('customer_name')
-        .prefetch_related('tableitems_set', 'payments', 'activities')
+        .prefetch_related('tableitems_set', 'payments')
         .order_by('-id')
     )
     serializer_class = InvoiceSerializer
     # Declared so the email actions can set it; None means no scoped limit.
     throttle_scope = None
 
-    def get_queryset(self):
+    def get_serializer_class(self) -> type[InvoiceSerializer] | type[InvoiceSummarySerializer]:
+        return InvoiceSummarySerializer if self.action == 'list' else InvoiceSerializer
+
+    def get_queryset(self) -> QuerySet[Invoice]:
         queryset = super().get_queryset()
         customer_id = id_param(self.request, 'customer')
         if customer_id:
             queryset = queryset.filter(customer_name_id=customer_id)
+        if self.action == 'retrieve':
+            # The activity log grows with every view of the share link; only the
+            # single invoice page shows it.
+            queryset = queryset.prefetch_related('activities')
         return queryset
+
+    def filter_queryset(self, queryset: QuerySet) -> QuerySet:
+        """The list's ?search= (number, subject, customer) and ?status= (a display status)."""
+        queryset = super().filter_queryset(queryset)
+        if self.action != 'list':
+            return queryset
+        search = self.request.query_params.get('search', '').strip()
+        if search:
+            queryset = queryset.filter(
+                Q(invoice_number__icontains=search)
+                | Q(subject__icontains=search)
+                | Q(customer_name__customer_display_name__icontains=search)
+            )
+        wanted = self.request.query_params.get('status')
+        if wanted:
+            if wanted not in DISPLAY_STATUSES:
+                raise ValidationError({'status': f'Must be one of: {", ".join(DISPLAY_STATUSES)}.'})
+            queryset, conditions = display_status_conditions(queryset, timezone.localdate(), (wanted,))
+            queryset = queryset.filter(conditions[wanted])
+        return queryset
+
+    @action(detail=False, methods=['get'])
+    def status_counts(self, request: Request) -> Response:
+        """Invoice count per display status (the list's filter tabs), plus `all`."""
+        queryset, conditions = display_status_conditions(self.get_queryset(), timezone.localdate())
+        counts = {name: Count('pk', filter=condition) for name, condition in conditions.items()}
+        return Response(queryset.aggregate(all=Count('pk'), **counts))
 
     def _pdf_context(self, invoice):
         profile, _ = OrganizationProfile.objects.get_or_create(
@@ -276,6 +312,41 @@ def display_status(invoice, today):
     return invoice.status or 'draft'
 
 
+DISPLAY_STATUSES = ('draft', 'sent', 'partially_paid', 'paid', 'overdue')
+
+
+def display_status_conditions(
+    queryset: QuerySet[Invoice], today: date, statuses: tuple[str, ...] = DISPLAY_STATUSES
+) -> tuple[QuerySet[Invoice], dict[str, Q]]:
+    """display_status as one filter per status in `statuses`, for `queryset` annotated
+    with has_payments.
+
+    The one case SQL can't decide is "settled": the status isn't paid, but the payments
+    cover the total (the total was lowered, or the status was set back by hand). Totals
+    aren't stored, so those are found in Python, among the unpaid invoices that have
+    payments, and only when paid, overdue or partially_paid is asked for. That needs
+    line items and payments prefetched on `queryset`.
+    """
+    queryset = queryset.annotate(has_payments=Exists(Payment.objects.filter(invoice=OuterRef('pk'))))
+    settled = []
+    if {'paid', 'overdue', 'partially_paid'} & set(statuses):
+        settled = [
+            invoice.pk
+            for invoice in queryset.exclude(status='paid').filter(has_payments=True)
+            if display_status(invoice, today) == 'paid'
+        ]
+    unpaid = ~Q(status='paid') & ~Q(pk__in=settled)
+    not_due = Q(due_date__gte=today)
+    conditions = {
+        'draft': (Q(status='draft') | Q(status='') | Q(status__isnull=True)) & not_due & Q(has_payments=False),
+        'sent': Q(status='sent') & not_due & Q(has_payments=False),
+        'partially_paid': unpaid & not_due & Q(has_payments=True),
+        'paid': Q(status='paid') | Q(pk__in=settled),
+        'overdue': unpaid & Q(due_date__lt=today),
+    }
+    return queryset, {name: conditions[name] for name in statuses}
+
+
 class DashboardViewSet(viewsets.ViewSet):
     """GET /api/dashboard/: the owner's billing summary in one response.
 
@@ -365,8 +436,8 @@ class DashboardViewSet(viewsets.ViewSet):
                 s: {'count': b['count'], 'amount': fmt(b['amount'])} for s, b in by_status.items()
             },
             'monthly_trend': trend_data,
-            'recent': DashboardInvoiceSerializer(invoices[:6], many=True).data,
-            'upcoming': DashboardInvoiceSerializer(upcoming, many=True).data,
+            'recent': InvoiceSummarySerializer(invoices[:6], many=True).data,
+            'upcoming': InvoiceSummarySerializer(upcoming, many=True).data,
         })
 
 

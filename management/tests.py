@@ -14,6 +14,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError
 from django.template.loader import render_to_string
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 from django.utils.module_loading import import_string
@@ -24,6 +25,7 @@ from invoice.env import resolve_secret_key
 
 from . import tasks
 from .account import email_verification_token
+from .api import display_status
 from .models import AddCustomer, Invoice, InvoiceActivity, Items, TableItems, OrganizationProfile, Payment
 from .utils import new_invoice_number
 
@@ -110,11 +112,12 @@ class InvoiceApiTests(TestCase):
         customer = make_customer()
         for n in range(10):
             make_invoice(customer, f'KIT-{101 + n}', items=((1, 10), (2, 20)))
-        # auth user is forced, so: count + invoices + prefetched line items + prefetched payments + prefetched activities.
-        with self.assertNumQueries(5):
+        # auth user is forced, so: count + invoices + prefetched line items + prefetched payments.
+        # The activity log is only loaded for a single invoice.
+        with self.assertNumQueries(4):
             res = self.client.get('/api/invoices/')
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.data['results'][0]['sub_total'], '50.00')
+        self.assertEqual(res.data['results'][0]['total'], '50.00')
 
     def test_patch_line_items_returns_updated_totals(self):
         customer = make_customer()
@@ -127,6 +130,120 @@ class InvoiceApiTests(TestCase):
         self.assertEqual(res.data['total'], '150.00')
         self.assertEqual(len(res.data['line_items']), 1)
         self.assertEqual(res.data['line_items'][0]['items_details'], 'Updated')
+
+
+class InvoiceListTests(TestCase):
+    """The invoice list is lean and filtered on the server. ?status= and /status_counts/
+    must agree with display_status for every invoice."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(default_owner())
+        self.customer = make_customer()
+        self.today = timezone.localdate()
+
+    def _invoice(
+        self, number: str, status: str | None = 'sent', due_in: int = 10, payment: str | None = None,
+        customer: AddCustomer | None = None, subject: str = 'Work',
+    ) -> Invoice:
+        """A 100.00 invoice due `due_in` days from today, optionally with one payment."""
+        invoice = make_invoice(customer or self.customer, number, items=((1, 100),))
+        Invoice.objects.filter(pk=invoice.pk).update(due_date=self.today + timedelta(days=due_in), subject=subject)
+        if payment:
+            Payment.objects.create(owner=invoice.owner, invoice=invoice, amount=Decimal(payment))
+        # Last, because a payment that covers the total marks the invoice paid; the
+        # PD3/PD4 cases put it back to "sent" by hand.
+        Invoice.objects.filter(pk=invoice.pk).update(status=status)
+        return invoice
+
+    def _every_display_status(self) -> dict[str, set[str]]:
+        self._invoice('D1', status='draft')
+        self._invoice('D2', status=None)
+        self._invoice('D3', status='draft', due_in=-1)
+        self._invoice('X1', status='draft', payment='40')
+        self._invoice('S1')
+        self._invoice('S2', due_in=-1)
+        self._invoice('S3', due_in=0)
+        self._invoice('P1', payment='40')
+        self._invoice('P2', due_in=-1, payment='40')
+        self._invoice('PD1', status='paid', due_in=-5)
+        self._invoice('PD2', status='paid', payment='100')
+        self._invoice('PD3', payment='100')
+        self._invoice('PD4', due_in=-1, payment='100')
+        return {
+            'draft': {'D1', 'D2'},
+            'sent': {'S1', 'S3'},
+            'partially_paid': {'P1', 'X1'},
+            'overdue': {'D3', 'S2', 'P2'},
+            'paid': {'PD1', 'PD2', 'PD3', 'PD4'},
+        }
+
+    def test_list_rows_are_lean_and_detail_is_full(self):
+        invoice = self._invoice('KIT-101', payment='40')
+        row = self.client.get('/api/invoices/').data['results'][0]
+        self.assertFalse({'line_items', 'payments', 'activities'} & row.keys())
+        self.assertEqual((row['total'], row['amount_paid'], row['balance_due']), ('100.00', '40.00', '60.00'))
+        detail = self.client.get(f'/api/invoices/{invoice.id}/').data
+        self.assertEqual((len(detail['line_items']), len(detail['payments'])), (1, 1))
+        self.assertIn('activities', detail)
+        # The detail page shows the customer's contact details without a second request.
+        self.assertEqual(detail['customer']['email'], 'c1@example.com')
+
+    def test_status_filter_matches_display_status(self):
+        expected = self._every_display_status()
+        invoices = Invoice.objects.prefetch_related('tableitems_set', 'payments')
+        for status, numbers in expected.items():
+            derived = {i.invoice_number for i in invoices if display_status(i, self.today) == status}
+            self.assertEqual(derived, numbers, status)
+            res = self.client.get('/api/invoices/', {'status': status})
+            self.assertEqual(res.status_code, 200, res.data)
+            self.assertEqual({i['invoice_number'] for i in res.data['results']}, numbers, status)
+
+    def test_status_counts_cover_only_own_invoices(self):
+        expected = self._every_display_status()
+        other = User.objects.create(username='other')
+        make_invoice(make_customer(9, owner=other), 'KIT-900')
+        res = self.client.get('/api/invoices/status_counts/')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data, {'all': sum(map(len, expected.values())), **{s: len(n) for s, n in expected.items()}})
+
+    def test_search_matches_number_subject_and_customer(self):
+        self._invoice('KIT-101', subject='Website redesign')
+        self._invoice('KIT-102', subject='Hosting', due_in=-1)
+        self._invoice('KIT-203', customer=make_customer(2), subject='Audit')
+        cases = {
+            (('search', 'website'),): {'KIT-101'},
+            (('search', 'kit-10'),): {'KIT-101', 'KIT-102'},
+            (('search', 'customer 2'),): {'KIT-203'},
+            (('search', 'kit-10'), ('status', 'overdue')): {'KIT-102'},
+            (('search', 'nothing'),): set(),
+        }
+        for params, numbers in cases.items():
+            res = self.client.get('/api/invoices/', dict(params))
+            self.assertEqual({i['invoice_number'] for i in res.data['results']}, numbers, params)
+
+    def test_unknown_status_is_400(self):
+        res = self.client.get('/api/invoices/', {'status': 'archived'})
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('status', res.data)
+
+    def test_filtered_list_and_counts_use_constant_queries(self):
+        for size in (3, 15):
+            for n in range(Invoice.objects.count() // 2, size):
+                self._invoice(f'P{n}', payment='40')
+                self._invoice(f'S{n}')
+            # Partially paid invoices for the "settled" check (invoices, line items,
+            # payments), then the page (count, invoices, line items, payments).
+            with self.assertNumQueries(7):
+                res = self.client.get('/api/invoices/', {'status': 'partially_paid'})
+            self.assertEqual(res.data['count'], size)
+            # Draft and sent are decided in SQL alone: just the page.
+            with self.assertNumQueries(4):
+                res = self.client.get('/api/invoices/', {'status': 'sent'})
+            self.assertEqual(res.data['count'], size)
+            # The same check, then one aggregate query.
+            with self.assertNumQueries(4):
+                self.client.get('/api/invoices/status_counts/')
 
 
 class MoneyTests(TestCase):
