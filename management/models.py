@@ -1,10 +1,11 @@
+from collections.abc import Iterable
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 import uuid
 
 from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
-from django.db import models
+from django.db import models, transaction
 from invoice import commons
 from django.utils.crypto import get_random_string
 
@@ -15,6 +16,19 @@ PERCENT_VALIDATORS = [MinValueValidator(Decimal('0')), MaxValueValidator(Decimal
 def money(value):
     """Round a Decimal to cents, half up (how invoices are conventionally rounded)."""
     return Decimal(value).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+
+
+def stored_total() -> models.DecimalField:
+    """An invoice total kept up to date by Invoice.save(); never set it by hand."""
+    return models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'), editable=False)
+
+
+# Stored on Invoice so lists, filters and sums run in SQL. compute_totals() is the
+# only place they are worked out.
+TOTAL_FIELDS = ('sub_total', 'discount_amount', 'tax_amount', 'total', 'amount_paid', 'balance_due')
+# Invoice fields that feed them (with the line items and payments): saving any of
+# these recalculates the totals.
+TOTAL_INPUTS = frozenset({'status', 'discount_percent', 'tax_percent', *TOTAL_FIELDS})
 
 
 class AddCustomer(models.Model):
@@ -79,6 +93,12 @@ class Invoice(models.Model):
     terms = models.TextField(blank=True)
     first_viewed_at = models.DateTimeField(null=True, blank=True)
     view_count = models.PositiveIntegerField(default=0)
+    sub_total = stored_total()
+    discount_amount = stored_total()
+    tax_amount = stored_total()
+    total = stored_total()
+    amount_paid = stored_total()
+    balance_due = stored_total()
 
     class Meta:
         constraints = [
@@ -103,46 +123,83 @@ class Invoice(models.Model):
         
     
     @property
-    def sub_total(self):
-        # .all() reuses prefetch_related('tableitems_set') from list views.
-        return money(sum((item.amount for item in self.tableitems_set.all()), Decimal('0')))
-
-    @property
-    def discount_amount(self):
-        return money(self.sub_total * self.discount_percent / 100)
-
-    @property
     def discounted_total_amount(self):
         """Sub total after discount, before tax (the taxable amount)."""
         return self.sub_total - self.discount_amount
 
-    @property
-    def tax_amount(self):
-        return money(self.discounted_total_amount * self.tax_percent / 100)
+    def recorded_payments(self) -> Decimal:
+        if self.pk is None:
+            return Decimal('0.00')
+        return money(sum((p.amount for p in self.payments.all()), Decimal('0')))
 
-    @property
-    def total(self):
-        return self.discounted_total_amount + self.tax_amount
+    def compute_totals(self) -> dict[str, Decimal]:
+        """The TOTAL_FIELDS values from the line items, payments, discount, tax and status.
 
-    @property
-    def amount_paid(self):
-        recorded = money(sum((p.amount for p in self.payments.all()), Decimal('0')))
-        if self.status == 'paid':
-            # Marked paid by hand: whatever wasn't recorded was paid outside the app.
-            return max(recorded, self.total)
-        return recorded
+        .all() reuses prefetched line items and payments (the recalculate command);
+        save() drops those first, so writes always read the rows in the database.
+        """
+        items = self.tableitems_set.all() if self.pk is not None else []
+        sub_total = money(sum((item.amount for item in items), Decimal('0')))
+        discount_amount = money(sub_total * self.discount_percent / 100)
+        taxable = sub_total - discount_amount
+        tax_amount = money(taxable * self.tax_percent / 100)
+        total = taxable + tax_amount
+        recorded = self.recorded_payments()
+        # Marked paid by hand: whatever wasn't recorded was paid outside the app.
+        amount_paid = max(recorded, total) if self.status == 'paid' else recorded
+        return {
+            'sub_total': sub_total,
+            'discount_amount': discount_amount,
+            'tax_amount': tax_amount,
+            'total': total,
+            'amount_paid': amount_paid,
+            'balance_due': max(Decimal('0.00'), total - amount_paid),
+        }
 
-    @property
-    def balance_due(self):
-        return max(Decimal('0.00'), self.total - self.amount_paid)
+    def save(self, *args, **kwargs):
+        update_fields = kwargs.get('update_fields')
+        if update_fields is not None and not TOTAL_INPUTS & set(update_fields):
+            # Nothing that feeds the totals, such as the share link's view count.
+            super().save(*args, **kwargs)
+            return
+        with transaction.atomic():
+            if self.pk is not None:
+                # Lock the row so two saves at once (two payments, say) can't store
+                # sums read before the other one's rows were written.
+                list(Invoice.objects.select_for_update().filter(pk=self.pk).values_list('pk', flat=True))
+            cache = getattr(self, '_prefetched_objects_cache', {})
+            cache.pop('tableitems_set', None)
+            cache.pop('payments', None)
+            for name, value in self.compute_totals().items():
+                setattr(self, name, value)
+            if update_fields is not None:
+                kwargs['update_fields'] = {*update_fields, *TOTAL_FIELDS}
+            super().save(*args, **kwargs)
+
+    def replace_line_items(self, items: Iterable[dict]) -> None:
+        """Swap the line items for these (TableItems field values) in one insert, then
+        store the new totals."""
+        self.tableitems_set.all().delete()
+        TableItems.objects.bulk_create(TableItems(invoice=self, **item) for item in items)
+        self.recalculate_totals()
+
+    def recalculate_totals(self) -> None:
+        """Store fresh totals. Line item and payment saves and deletes call this; call it
+        yourself after bulk writes (bulk_create, QuerySet.update or .delete)."""
+        self.save(update_fields=TOTAL_FIELDS)
 
     def reopen_if_underpaid(self):
         """Paid -> sent once a payment is lowered, moved or deleted and the recorded
         payments no longer cover the total."""
-        recorded = sum((p.amount for p in self.payments.all()), Decimal('0'))
-        if self.status == 'paid' and recorded < self.total:
+        if self.status == 'paid' and self.recorded_payments() < self.total:
             self.status = 'sent'
             self.save(update_fields=['status'])
+
+
+def recalculate_invoice_totals(*invoice_ids: int | None) -> None:
+    """recalculate_totals() for each of these invoices (None, a line item without one, is skipped)."""
+    for invoice in Invoice.objects.filter(pk__in=[pk for pk in invoice_ids if pk is not None]):
+        invoice.recalculate_totals()
 
 
 class Items(models.Model):
@@ -164,6 +221,26 @@ class TableItems(models.Model):
     @property
     def amount(self):
         return money(self.quantity * self.rate)
+
+    def save(self, *args, **kwargs):
+        moved_from = None if self._state.adding else (
+            TableItems.objects.filter(pk=self.pk).values_list('invoice_id', flat=True).first()
+        )
+        super().save(*args, **kwargs)
+        # self.invoice is the caller's own Invoice object when it has one, so it sees
+        # the new totals too.
+        invoice = self.invoice
+        if invoice is not None:
+            invoice.recalculate_totals()
+        if moved_from != self.invoice_id:
+            recalculate_invoice_totals(moved_from)
+
+    def delete(self, *args, **kwargs):
+        invoice = self.invoice
+        result = super().delete(*args, **kwargs)
+        if invoice is not None:
+            invoice.recalculate_totals()
+        return result
 
 
 class OrganizationProfile(models.Model):
@@ -212,11 +289,14 @@ class Payment(models.Model):
         previous = None if is_new else Payment.objects.filter(pk=self.pk).values('invoice_id', 'amount').first()
         super().save(*args, **kwargs)
         invoice = self.invoice
+        invoice.recalculate_totals()
         if invoice.balance_due <= Decimal('0.00') and invoice.status != 'paid':
             invoice.status = 'paid'
             invoice.save(update_fields=['status'])
         if previous and previous['invoice_id'] != self.invoice_id:
-            Invoice.objects.get(pk=previous['invoice_id']).reopen_if_underpaid()
+            moved_from = Invoice.objects.get(pk=previous['invoice_id'])
+            moved_from.recalculate_totals()
+            moved_from.reopen_if_underpaid()
         elif previous and self.amount < previous['amount']:
             invoice.reopen_if_underpaid()
         if is_new:
@@ -232,6 +312,7 @@ class Payment(models.Model):
         invoice = self.invoice
         amount = self.amount
         super().delete(*args, **kwargs)
+        invoice.recalculate_totals()
         invoice.reopen_if_underpaid()
         InvoiceActivity.objects.create(
             invoice=invoice,

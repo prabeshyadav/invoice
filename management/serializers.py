@@ -50,6 +50,11 @@ def money_field():
     return serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
 
 
+def _line_item_values(items_data: list[dict]) -> list[dict]:
+    """Nested line items' fields without any invoice: they belong to the parent."""
+    return [{k: v for k, v in item.items() if k != 'invoice'} for item in items_data]
+
+
 class AddCustomerSerializer(serializers.ModelSerializer):
     def validate_email(self, value):
         return _validate_unique_for_owner(self, AddCustomer, 'email', value)
@@ -128,10 +133,18 @@ class InvoiceActivitySerializer(serializers.ModelSerializer):
         fields = ['id', 'activity_type', 'message', 'created_at']
 
 
+class PublicCustomerSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AddCustomer
+        fields = ['customer_display_name', 'company_name', 'email', 'phone', 'currency']
+
+
 class InvoiceSerializer(serializers.ModelSerializer):
     line_items = TableItemsSerializer(many=True, source='tableitems_set', required=False)
     payments = PaymentSerializer(many=True, read_only=True)
     activities = InvoiceActivitySerializer(many=True, read_only=True)
+    # Contact details for the invoice page, so it doesn't fetch the customer separately.
+    customer = PublicCustomerSerializer(source='customer_name', read_only=True)
     sub_total = money_field()
     discount_amount = money_field()
     discounted_total_amount = money_field()
@@ -159,8 +172,8 @@ class InvoiceSerializer(serializers.ModelSerializer):
     class Meta:
         model = Invoice
         fields = [
-            'id', 'share_token', 'customer_name', 'customer_display_name', 'invoice_number', 'invoice_date', 'due_date',
-            'subject', 'status', 'discount_percent', 'tax_percent', 'notes', 'terms', 'first_viewed_at', 'view_count',
+            'id', 'share_token', 'customer_name', 'customer_display_name', 'customer', 'invoice_number', 'invoice_date',
+            'due_date', 'subject', 'status', 'discount_percent', 'tax_percent', 'notes', 'terms', 'first_viewed_at', 'view_count',
             'line_items', 'payments', 'activities',
             'sub_total', 'discount_amount', 'discounted_total_amount', 'tax_amount',
             'total', 'amount_paid', 'balance_due',
@@ -178,9 +191,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
             if not validated_data.get('invoice_number'):
                 validated_data['invoice_number'] = new_invoice_number(validated_data['owner'])
             invoice = Invoice.objects.create(**validated_data)
-            for item_data in items_data:
-                item_data.pop('invoice', None)
-                TableItems.objects.create(invoice=invoice, **item_data)
+            invoice.replace_line_items(_line_item_values(items_data))
             InvoiceActivity.objects.create(
                 invoice=invoice,
                 activity_type='created',
@@ -197,10 +208,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
                 setattr(instance, attr, value)
             instance.save()
             if items_data is not None:
-                instance.tableitems_set.all().delete()
-                for item_data in items_data:
-                    item_data.pop('invoice', None)
-                    TableItems.objects.create(invoice=instance, **item_data)
+                instance.replace_line_items(_line_item_values(items_data))
             # Drop prefetched rows so the checks below see the new line items.
             instance._prefetched_objects_cache = {}
             # Editing the totals of a paid invoice can leave the recorded payments
@@ -226,8 +234,9 @@ class SendEmailSerializer(serializers.Serializer):
     message = serializers.CharField(required=False, allow_blank=True)
 
 
-class DashboardInvoiceSerializer(serializers.ModelSerializer):
-    """The invoice fields the dashboard lists need (no line items)."""
+class InvoiceSummarySerializer(serializers.ModelSerializer):
+    """An invoice list row (the invoice list and the dashboard): no line items,
+    payments or activity, which make up most of a full invoice's size."""
     customer_display_name = serializers.CharField(
         source='customer_name.customer_display_name', read_only=True
     )
@@ -242,12 +251,6 @@ class DashboardInvoiceSerializer(serializers.ModelSerializer):
             'invoice_date', 'due_date', 'subject', 'status', 'total',
             'amount_paid', 'balance_due', 'first_viewed_at',
         ]
-
-
-class PublicCustomerSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = AddCustomer
-        fields = ['customer_display_name', 'company_name', 'email', 'phone', 'currency']
 
 
 class PublicInvoiceSerializer(serializers.ModelSerializer):

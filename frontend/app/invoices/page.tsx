@@ -7,11 +7,13 @@ import { RequireAuth } from "@/lib/auth";
 import { useToast } from "@/lib/toast";
 import {
   apiErrorMessage,
+  apiFetch,
   displayStatus,
   formatDate,
   formatMoney,
-  listAll,
-  type Invoice,
+  type InvoiceSummary,
+  type Page,
+  type StatusCounts,
 } from "@/lib/api";
 import Icon from "@/components/Icon";
 import {
@@ -29,7 +31,7 @@ import {
   trLink,
 } from "@/components/ui";
 
-const FILTERS = ["all", "draft", "sent", "partially_paid", "paid", "overdue"];
+const FILTERS: (keyof StatusCounts)[] = ["all", "draft", "sent", "partially_paid", "paid", "overdue"];
 
 export default function InvoicesPage() {
   return (
@@ -42,31 +44,69 @@ export default function InvoicesPage() {
 function InvoicesBody() {
   const router = useRouter();
   const toast = useToast();
-  const [invoices, setInvoices] = useState<Invoice[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState("all");
+  const [filter, setFilter] = useState<keyof StatusCounts>("all");
   const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [result, setResult] = useState<{ key: string; page: Page<InvoiceSummary> } | null>(null);
+  const [counts, setCounts] = useState<StatusCounts | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Filtering, search and paging happen on the server, one page at a time.
+  const params = new URLSearchParams({ page: String(page) });
+  if (filter !== "all") params.set("status", filter);
+  if (query) params.set("search", query);
+  const key = params.toString();
 
   useEffect(() => {
-    listAll<Invoice>("/invoices/")
-      .then(setInvoices)
-      .catch((e) => setError(apiErrorMessage(e)))
-      .finally(() => setLoading(false));
+    apiFetch<StatusCounts>("/invoices/status_counts/")
+      .then(setCounts)
+      .catch(() => setCounts(null));
   }, []);
 
-  if (loading) return <Spinner />;
+  // Search once typing pauses, from the first page.
+  useEffect(() => {
+    const q = search.trim();
+    if (q === query) return;
+    const timer = setTimeout(() => {
+      setQuery(q);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search, query]);
 
-  const q = search.trim().toLowerCase();
-  const count = (s: string) => (s === "all" ? invoices.length : invoices.filter((i) => displayStatus(i) === s).length);
-  const filtered = invoices.filter(
-    (inv) =>
-      (filter === "all" || displayStatus(inv) === filter) &&
-      (!q ||
-        inv.invoice_number.toLowerCase().includes(q) ||
-        inv.subject.toLowerCase().includes(q) ||
-        inv.customer_display_name?.toLowerCase().includes(q))
-  );
+  useEffect(() => {
+    let current = true;
+    apiFetch<Page<InvoiceSummary>>(`/invoices/?${key}`)
+      .then((data) => {
+        if (!current) return;
+        setResult({ key, page: data });
+        setError(null);
+      })
+      .catch((e) => {
+        if (current) setError(apiErrorMessage(e));
+      });
+    return () => {
+      current = false;
+    };
+  }, [key]);
+
+  if (!result && !error) return <Spinner />;
+
+  // The previous page stays on screen, dimmed, while the next one loads.
+  const loading = result?.key !== key;
+  const invoices = result?.page.results ?? [];
+  const total = result?.page.count ?? 0;
+  const noInvoices = counts ? counts.all === 0 : filter === "all" && !query && total === 0;
+  const selectFilter = (s: keyof StatusCounts) => {
+    setFilter(s);
+    setPage(1);
+  };
+  const resetFilters = () => {
+    setSearch("");
+    setQuery("");
+    selectFilter("all");
+  };
 
   return (
     <>
@@ -102,23 +142,25 @@ function InvoicesBody() {
                 type="button"
                 role="tab"
                 aria-selected={filter === s}
-                onClick={() => setFilter(s)}
+                onClick={() => selectFilter(s)}
                 className={`flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-[13px] font-medium capitalize transition ${
                   filter === s ? "bg-white text-ink shadow-sm" : "text-muted hover:text-ink"
                 }`}
               >
                 {s.replace("_", " ")}
-                <span className={`tabular rounded-full px-1.5 text-[11px] ${filter === s ? "bg-accent-soft text-accent" : "bg-white/70 text-faint"}`}>
-                  {count(s)}
-                </span>
+                {counts && (
+                  <span className={`tabular rounded-full px-1.5 text-[11px] ${filter === s ? "bg-accent-soft text-accent" : "bg-white/70 text-faint"}`}>
+                    {counts[s]}
+                  </span>
+                )}
               </button>
             ))}
           </div>
           <SearchInput value={search} onChange={setSearch} placeholder="Search number, customer, subject…" />
         </div>
 
-        {filtered.length === 0 ? (
-          invoices.length === 0 ? (
+        {invoices.length === 0 ? (
+          noInvoices ? (
             <EmptyState
               icon="receipt_long"
               title="No invoices yet"
@@ -135,21 +177,14 @@ function InvoicesBody() {
               title="No matching invoices"
               description="Try a different filter or search term."
               action={
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearch("");
-                    setFilter("all");
-                  }}
-                  className={btnSecondary}
-                >
+                <button type="button" onClick={resetFilters} className={btnSecondary}>
                   Reset filters
                 </button>
               }
             />
           )
         ) : (
-          <div className="overflow-x-auto">
+          <div className={`overflow-x-auto transition-opacity ${loading ? "opacity-60" : ""}`} aria-busy={loading}>
             <table className="w-full min-w-[720px]">
               <thead>
                 <tr>
@@ -162,7 +197,7 @@ function InvoicesBody() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((inv) => {
+                {invoices.map((inv) => {
                   const status = displayStatus(inv);
                   return (
                     <tr key={inv.id} className={`${trLink} group`} onClick={() => router.push(`/invoices/${inv.id}`)}>
@@ -224,6 +259,33 @@ function InvoicesBody() {
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+        {result && (result.page.previous || result.page.next) && (
+          <div className="flex items-center justify-between gap-3 border-t border-line-soft px-5 py-3">
+            <p className="tabular text-sm text-muted">
+              Page {page} · {total} invoice{total === 1 ? "" : "s"}
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                className={btnSecondary}
+                disabled={loading || !result.page.previous}
+                onClick={() => setPage((p) => p - 1)}
+              >
+                <Icon name="chevron_left" className="text-[18px]" />
+                Previous
+              </button>
+              <button
+                type="button"
+                className={btnSecondary}
+                disabled={loading || !result.page.next}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                Next
+                <Icon name="chevron_right" className="text-[18px]" />
+              </button>
+            </div>
           </div>
         )}
       </Card>

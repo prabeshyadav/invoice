@@ -5,20 +5,22 @@ import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 
+from django.db.models import Count, Q, QuerySet
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.generics import CreateAPIView
+from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.routers import DefaultRouter
 
 from .models import AddCustomer, Invoice, InvoiceActivity, Items, OrganizationProfile, Payment, TableItems, money
 from .serializers import (
     AddCustomerSerializer,
-    DashboardInvoiceSerializer,
     InvoiceSerializer,
+    InvoiceSummarySerializer,
     ItemsSerializer,
     OrganizationProfileSerializer,
     PaymentSerializer,
@@ -100,21 +102,51 @@ class AddCustomerViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
 
 
 class InvoiceViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
-    queryset = (
-        Invoice.objects.select_related('customer_name')
-        .prefetch_related('tableitems_set', 'payments', 'activities')
-        .order_by('-id')
-    )
+    # Totals are stored on the invoice, so lists load no line items or payments.
+    queryset = Invoice.objects.select_related('customer_name').order_by('-id')
     serializer_class = InvoiceSerializer
     # Declared so the email actions can set it; None means no scoped limit.
     throttle_scope = None
 
-    def get_queryset(self):
+    def get_serializer_class(self) -> type[InvoiceSerializer] | type[InvoiceSummarySerializer]:
+        return InvoiceSummarySerializer if self.action == 'list' else InvoiceSerializer
+
+    def get_queryset(self) -> QuerySet[Invoice]:
         queryset = super().get_queryset()
         customer_id = id_param(self.request, 'customer')
         if customer_id:
             queryset = queryset.filter(customer_name_id=customer_id)
+        if self.action == 'retrieve':
+            # Only the single invoice page shows line items, payments and the
+            # activity log (which grows with every view of the share link).
+            queryset = queryset.prefetch_related('tableitems_set', 'payments', 'activities')
         return queryset
+
+    def filter_queryset(self, queryset: QuerySet) -> QuerySet:
+        """The list's ?search= (number, subject, customer) and ?status= (a display status)."""
+        queryset = super().filter_queryset(queryset)
+        if self.action != 'list':
+            return queryset
+        search = self.request.query_params.get('search', '').strip()
+        if search:
+            queryset = queryset.filter(
+                Q(invoice_number__icontains=search)
+                | Q(subject__icontains=search)
+                | Q(customer_name__customer_display_name__icontains=search)
+            )
+        wanted = self.request.query_params.get('status')
+        if wanted:
+            if wanted not in DISPLAY_STATUSES:
+                raise ValidationError({'status': f'Must be one of: {", ".join(DISPLAY_STATUSES)}.'})
+            queryset = queryset.filter(display_status_conditions(timezone.localdate())[wanted])
+        return queryset
+
+    @action(detail=False, methods=['get'])
+    def status_counts(self, request: Request) -> Response:
+        """Invoice count per display status (the list's filter tabs), plus `all`."""
+        conditions = display_status_conditions(timezone.localdate())
+        counts = {name: Count('pk', filter=condition) for name, condition in conditions.items()}
+        return Response(self.get_queryset().aggregate(all=Count('pk'), **counts))
 
     def _pdf_context(self, invoice):
         profile, _ = OrganizationProfile.objects.get_or_create(
@@ -146,13 +178,10 @@ class InvoiceViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
                 notes=source.notes,
                 terms=source.terms,
             )
-            for item in source.tableitems_set.all():
-                TableItems.objects.create(
-                    invoice=new_inv,
-                    items_details=item.items_details,
-                    quantity=item.quantity,
-                    rate=item.rate,
-                )
+            new_inv.replace_line_items(
+                {'items_details': item.items_details, 'quantity': item.quantity, 'rate': item.rate}
+                for item in source.tableitems_set.all()
+            )
             InvoiceActivity.objects.create(
                 invoice=new_inv,
                 activity_type='created',
@@ -276,12 +305,29 @@ def display_status(invoice, today):
     return invoice.status or 'draft'
 
 
+DISPLAY_STATUSES = ('draft', 'sent', 'partially_paid', 'paid', 'overdue')
+
+
+def display_status_conditions(today: date) -> dict[str, Q]:
+    """display_status as one filter per status, on the stored totals, step by step."""
+    paid = Q(status='paid') | Q(balance_due__lte=0, amount_paid__gt=0)
+    not_due = Q(due_date__gte=today)
+    nothing_paid = Q(amount_paid=0)
+    return {
+        'paid': paid,
+        'overdue': ~paid & Q(due_date__lt=today),
+        'partially_paid': ~paid & not_due & Q(amount_paid__gt=0),
+        'draft': (Q(status='draft') | Q(status='') | Q(status__isnull=True)) & not_due & nothing_paid,
+        'sent': Q(status='sent') & not_due & nothing_paid,
+    }
+
+
 class DashboardViewSet(viewsets.ViewSet):
     """GET /api/dashboard/: the owner's billing summary in one response.
 
     Three queries whatever the invoice count: customers count, invoices (with
-    customer), line items (prefetched). Totals use Invoice.total so they match
-    the invoice pages to the cent.
+    customer), payments (prefetched, for the monthly trend). Totals use the stored
+    Invoice.total so they match the invoice pages to the cent.
     """
 
     def list(self, request):
@@ -289,7 +335,7 @@ class DashboardViewSet(viewsets.ViewSet):
         invoices = list(
             Invoice.objects.filter(owner=request.user)
             .select_related('customer_name')
-            .prefetch_related('tableitems_set', 'payments')
+            .prefetch_related('payments')
             .order_by('-id')
         )
         customer_count = AddCustomer.objects.filter(owner=request.user).count()
@@ -365,8 +411,8 @@ class DashboardViewSet(viewsets.ViewSet):
                 s: {'count': b['count'], 'amount': fmt(b['amount'])} for s, b in by_status.items()
             },
             'monthly_trend': trend_data,
-            'recent': DashboardInvoiceSerializer(invoices[:6], many=True).data,
-            'upcoming': DashboardInvoiceSerializer(upcoming, many=True).data,
+            'recent': InvoiceSummarySerializer(invoices[:6], many=True).data,
+            'upcoming': InvoiceSummarySerializer(upcoming, many=True).data,
         })
 
 
@@ -413,7 +459,7 @@ class PublicInvoiceViewSet(viewsets.ViewSet):
         invoice = (
             Invoice.objects.filter(share_token=uuid_or_none(pk))
             .select_related('customer_name', 'owner')
-            .prefetch_related('tableitems_set', 'payments', 'activities')
+            .prefetch_related('tableitems_set')
             .first()
         )
         if not invoice:
@@ -442,7 +488,7 @@ class PublicInvoiceViewSet(viewsets.ViewSet):
         invoice = (
             Invoice.objects.filter(share_token=uuid_or_none(pk))
             .select_related('customer_name', 'owner')
-            .prefetch_related('tableitems_set', 'payments')
+            .prefetch_related('tableitems_set')
             .first()
         )
         if not invoice:
