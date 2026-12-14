@@ -5,7 +5,7 @@ import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 
-from django.db.models import Count, Q, QuerySet
+from django.db.models import Count, Q, QuerySet, Sum
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import permissions, status, viewsets
@@ -322,96 +322,79 @@ def display_status_conditions(today: date) -> dict[str, Q]:
     }
 
 
+def last_months(today: date, count: int) -> list[tuple[date, date]]:
+    """(first day, first day of the next month) for this month and the count - 1
+    before it, oldest first."""
+    starts = [today.replace(day=1)]
+    while len(starts) < count:
+        starts.insert(0, (starts[0] - timedelta(days=1)).replace(day=1))
+    return [(start, (start + timedelta(days=32)).replace(day=1)) for start in starts]
+
+
 class DashboardViewSet(viewsets.ViewSet):
     """GET /api/dashboard/: the owner's billing summary in one response.
 
-    Three queries whatever the invoice count: customers count, invoices (with
-    customer), payments (prefetched, for the monthly trend). Totals use the stored
-    Invoice.total so they match the invoice pages to the cent.
+    The database adds up the stored invoice totals, so the figures match the invoice
+    pages to the cent and only the listed invoices are loaded. Five queries whatever
+    the invoice count: customers, invoice sums, payment sums, recent, upcoming.
     """
 
-    def list(self, request):
+    STATUS_ORDER = ('paid', 'sent', 'partially_paid', 'draft', 'overdue')
+
+    def list(self, request: Request) -> Response:
         today = timezone.localdate()
-        invoices = list(
-            Invoice.objects.filter(owner=request.user)
-            .select_related('customer_name')
-            .prefetch_related('payments')
-            .order_by('-id')
+        invoices = Invoice.objects.filter(owner=request.user)
+        conditions = display_status_conditions(today)
+        months = last_months(today, 6)
+        zero = Decimal('0')
+
+        def in_month(field: str, start: date, end: date) -> Q:
+            return Q(**{f'{field}__gte': start, f'{field}__lt': end})
+
+        sums = invoices.aggregate(
+            invoice_count=Count('pk'),
+            billed=Sum('total', default=zero),
+            collected=Sum('amount_paid', default=zero),
+            outstanding=Sum('balance_due', default=zero),
+            overdue=Sum('balance_due', filter=conditions['overdue'], default=zero),
+            **{f'status_count_{s}': Count('pk', filter=conditions[s]) for s in self.STATUS_ORDER},
+            **{f'status_total_{s}': Sum('total', filter=conditions[s], default=zero) for s in self.STATUS_ORDER},
+            **{f'billed_{i}': Sum('total', filter=in_month('invoice_date', *month), default=zero)
+               for i, month in enumerate(months)},
+            # Invoices marked paid by hand count in the month they were issued, for
+            # whatever of their amount_paid wasn't recorded as payments.
+            **{f'paid_{i}': Sum('amount_paid', filter=Q(status='paid') & in_month('invoice_date', *month), default=zero)
+               for i, month in enumerate(months)},
         )
-        customer_count = AddCustomer.objects.filter(owner=request.user).count()
-
-        by_status = {
-            s: {'count': 0, 'amount': Decimal('0')}
-            for s in ('paid', 'sent', 'partially_paid', 'draft', 'overdue')
-        }
-        statuses = {}
-        for invoice in invoices:
-            s = display_status(invoice, today)
-            statuses[invoice.id] = s
-            bucket = by_status.setdefault(s, {'count': 0, 'amount': Decimal('0')})
-            bucket['count'] += 1
-            bucket['amount'] += invoice.total
-
-        billed = sum((b['amount'] for b in by_status.values()), Decimal('0'))
-        collected = sum((i.amount_paid for i in invoices), Decimal('0'))
-        outstanding = sum((i.balance_due for i in invoices), Decimal('0'))
-        overdue = sum((i.balance_due for i in invoices if statuses[i.id] == 'overdue'), Decimal('0'))
-        upcoming = sorted(
-            (i for i in invoices if statuses[i.id] not in ('paid', 'overdue')),
-            key=lambda i: (i.due_date, i.id),
-        )[:5]
+        payments = Payment.objects.filter(invoice__owner=request.user).aggregate(
+            **{f'received_{i}': Sum('amount', filter=in_month('payment_date', *month), default=zero)
+               for i, month in enumerate(months)},
+            **{f'recorded_{i}': Sum(
+                'amount', filter=Q(invoice__status='paid') & in_month('invoice__invoice_date', *month), default=zero
+            ) for i, month in enumerate(months)},
+        )
+        listed = invoices.select_related('customer_name')
+        recent = listed.order_by('-id')[:6]
+        upcoming = listed.filter(~(conditions['paid'] | conditions['overdue'])).order_by('due_date', 'id')[:5]
 
         fmt = lambda value: f'{money(value):.2f}'  # noqa: E731
-
-        # Last 6 calendar months billing & collection trend
-        months = []
-        curr_y = today.year
-        curr_m = today.month
-        for offset in range(5, -1, -1):
-            m = curr_m - offset
-            y = curr_y
-            while m <= 0:
-                m += 12
-                y -= 1
-            months.append((y, m))
-
-        trend_data = []
-        for y, m in months:
-            month_date = date(y, m, 1)
-            month_label = month_date.strftime('%b')
-            m_invoices = [inv for inv in invoices if inv.invoice_date.year == y and inv.invoice_date.month == m]
-            m_billed = sum((inv.total for inv in m_invoices), Decimal('0'))
-            m_collected = Decimal('0')
-            for inv in invoices:
-                recorded = Decimal('0')
-                for p in inv.payments.all():
-                    recorded += p.amount
-                    if p.payment_date.year == y and p.payment_date.month == m:
-                        m_collected += p.amount
-                if inv.status == 'paid' and inv.invoice_date.year == y and inv.invoice_date.month == m:
-                    m_collected += max(Decimal('0'), inv.total - recorded)
-
-            trend_data.append({
-                'month': month_label,
-                'year': y,
-                'billed': fmt(m_billed),
-                'collected': fmt(m_collected),
-            })
-
         return Response({
-            'invoice_count': len(invoices),
-            'customer_count': customer_count,
-            'totals': {
-                'billed': fmt(billed),
-                'collected': fmt(collected),
-                'outstanding': fmt(outstanding),
-                'overdue': fmt(overdue),
-            },
+            'invoice_count': sums['invoice_count'],
+            'customer_count': AddCustomer.objects.filter(owner=request.user).count(),
+            'totals': {name: fmt(sums[name]) for name in ('billed', 'collected', 'outstanding', 'overdue')},
             'by_status': {
-                s: {'count': b['count'], 'amount': fmt(b['amount'])} for s, b in by_status.items()
+                s: {'count': sums[f'status_count_{s}'], 'amount': fmt(sums[f'status_total_{s}'])} for s in self.STATUS_ORDER
             },
-            'monthly_trend': trend_data,
-            'recent': InvoiceSummarySerializer(invoices[:6], many=True).data,
+            'monthly_trend': [
+                {
+                    'month': start.strftime('%b'),
+                    'year': start.year,
+                    'billed': fmt(sums[f'billed_{i}']),
+                    'collected': fmt(payments[f'received_{i}'] + sums[f'paid_{i}'] - payments[f'recorded_{i}']),
+                }
+                for i, (start, _) in enumerate(months)
+            ],
+            'recent': InvoiceSummarySerializer(recent, many=True).data,
             'upcoming': InvoiceSummarySerializer(upcoming, many=True).data,
         })
 

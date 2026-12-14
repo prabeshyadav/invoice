@@ -16,6 +16,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import IntegrityError
+from django.db.models.signals import post_init
 from django.http import HttpRequest
 from django.template.loader import render_to_string
 from django.test import TestCase, override_settings
@@ -911,11 +912,12 @@ class DashboardTests(TestCase):
     def test_query_count_is_constant(self):
         for n in range(3):
             self._invoice(f'KIT-{101 + n}', 'paid' if n % 2 == 0 else 'sent', n, items=((1, 10), (2, 20)))
-        with self.assertNumQueries(3):
+        # Invoice sums, payment sums, recent, upcoming, customers; no query loads every row.
+        with self.assertNumQueries(5):
             self._get()
         for n in range(3, 15):
             self._invoice(f'KIT-{101 + n}', 'paid' if n % 2 == 0 else 'sent', n, items=((1, 10), (2, 20)))
-        with self.assertNumQueries(3):
+        with self.assertNumQueries(5):
             res = self._get()
         self.assertEqual(res.data['invoice_count'], 15)
 
@@ -932,6 +934,63 @@ class DashboardTests(TestCase):
         current = trend[-1]
         self.assertEqual(current['billed'], '100.00')
         self.assertEqual(current['collected'], '100.00')
+
+    def test_monthly_trend_covers_six_months_across_a_year_end(self) -> None:
+        def invoice(number: str, invoice_date: date, status: str, amount: int) -> Invoice:
+            return self._invoice(number, status, 30, items=((1, amount),), invoice_date=invoice_date)
+
+        def pay(inv: Invoice, amount: int, on: date, owner: User | None = None) -> None:
+            Payment.objects.create(owner=owner or self.owner, invoice=inv, amount=Decimal(amount), payment_date=on)
+
+        pay(invoice('A', date(2025, 8, 31), 'sent', 100), 30, date(2025, 9, 1))  # billed before the window
+        pay(invoice('B', date(2025, 9, 1), 'paid', 200), 50, date(2025, 12, 15))  # 150 paid outside the app
+        pay(invoice('C', date(2026, 1, 31), 'sent', 80), 80, date(2026, 2, 1))  # paid in full, next month
+        pay(invoice('D', date(2026, 3, 1), 'sent', 60), 10, date(2026, 2, 5))  # billed after the window
+        invoice('E', date(2025, 12, 31), 'paid', 40)  # marked paid, nothing recorded
+        stranger = User.objects.create_user('stranger')
+        theirs = make_invoice(make_customer(8, owner=stranger), 'KIT-900', items=((1, 999),))
+        pay(theirs, 999, date(2026, 2, 2), owner=stranger)
+
+        with patch('management.api.timezone.localdate', return_value=date(2026, 2, 10)):
+            trend = self.client.get('/api/dashboard/').data['monthly_trend']
+        self.assertEqual([(m['month'], m['year'], m['billed'], m['collected']) for m in trend], [
+            ('Sep', 2025, '200.00', '180.00'),  # A's payment + B's unrecorded 150
+            ('Oct', 2025, '0.00', '0.00'),
+            ('Nov', 2025, '0.00', '0.00'),
+            ('Dec', 2025, '40.00', '90.00'),    # B's payment + E's unrecorded 40
+            ('Jan', 2026, '80.00', '0.00'),
+            ('Feb', 2026, '0.00', '90.00'),     # C's and D's payments
+        ])
+
+    def test_sums_in_the_database_and_loads_only_listed_invoices(self) -> None:
+        for n in range(20):
+            Payment.objects.create(owner=self.owner, invoice=self._invoice(f'KIT-{101 + n}', 'sent', n),
+                                   amount=Decimal('10.00'))
+        loaded = []
+
+        def record(sender: type, **kwargs: object) -> None:
+            loaded.append(sender)
+
+        post_init.connect(record, sender=Invoice)
+        post_init.connect(record, sender=Payment)
+        try:
+            res = self._get()
+        finally:
+            post_init.disconnect(record, sender=Invoice)
+            post_init.disconnect(record, sender=Payment)
+        self.assertEqual(res.data['totals']['collected'], '200.00')
+        # Only the 6 recent and 5 upcoming invoices become objects; no payments do.
+        self.assertEqual((loaded.count(Invoice), loaded.count(Payment)), (11, 0))
+
+    def test_recent_and_upcoming_are_limited_and_ordered(self) -> None:
+        for n, due_in in enumerate((9, 3, 3, 7, 1, 12, 5, 3)):
+            self._invoice(f'KIT-{101 + n}', 'sent', due_in)
+        d = self._get().data
+        self.assertEqual([i['invoice_number'] for i in d['recent']],
+                         ['KIT-108', 'KIT-107', 'KIT-106', 'KIT-105', 'KIT-104', 'KIT-103'])
+        # Soonest due first; on the same day, oldest first.
+        self.assertEqual([i['invoice_number'] for i in d['upcoming']],
+                         ['KIT-105', 'KIT-102', 'KIT-103', 'KIT-108', 'KIT-107'])
 
 
 @override_settings(FRONTEND_URL='http://app.test')
