@@ -2,16 +2,21 @@ import importlib
 import re
 from datetime import date, timedelta
 from decimal import Decimal
+from io import StringIO
 from unittest.mock import patch
 
 from django.apps import apps as django_apps
 from django.conf import settings
+from django.contrib import admin
 from django.contrib.auth.models import User
 from django.contrib.auth.tokens import default_token_generator
 from django.core import mail
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import IntegrityError
+from django.http import HttpRequest
 from django.template.loader import render_to_string
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -25,8 +30,9 @@ from invoice.env import resolve_secret_key
 
 from . import tasks
 from .account import email_verification_token
+from .admin import TableItemsAdmin
 from .api import display_status
-from .models import AddCustomer, Invoice, InvoiceActivity, Items, TableItems, OrganizationProfile, Payment
+from .models import TOTAL_FIELDS, AddCustomer, Invoice, InvoiceActivity, Items, TableItems, OrganizationProfile, Payment
 from .utils import new_invoice_number
 
 
@@ -112,9 +118,9 @@ class InvoiceApiTests(TestCase):
         customer = make_customer()
         for n in range(10):
             make_invoice(customer, f'KIT-{101 + n}', items=((1, 10), (2, 20)))
-        # auth user is forced, so: count + invoices + prefetched line items + prefetched payments.
-        # The activity log is only loaded for a single invoice.
-        with self.assertNumQueries(4):
+        # auth user is forced, so: count + invoices. Totals are stored, so no line
+        # items or payments are loaded, and the activity log only for a single invoice.
+        with self.assertNumQueries(2):
             res = self.client.get('/api/invoices/')
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.data['results'][0]['total'], '50.00')
@@ -148,12 +154,15 @@ class InvoiceListTests(TestCase):
     ) -> Invoice:
         """A 100.00 invoice due `due_in` days from today, optionally with one payment."""
         invoice = make_invoice(customer or self.customer, number, items=((1, 100),))
-        Invoice.objects.filter(pk=invoice.pk).update(due_date=self.today + timedelta(days=due_in), subject=subject)
+        invoice.due_date = self.today + timedelta(days=due_in)
+        invoice.subject = subject
+        invoice.save()
         if payment:
             Payment.objects.create(owner=invoice.owner, invoice=invoice, amount=Decimal(payment))
         # Last, because a payment that covers the total marks the invoice paid; the
         # PD3/PD4 cases put it back to "sent" by hand.
-        Invoice.objects.filter(pk=invoice.pk).update(status=status)
+        invoice.status = status
+        invoice.save()
         return invoice
 
     def _every_display_status(self) -> dict[str, set[str]]:
@@ -232,18 +241,132 @@ class InvoiceListTests(TestCase):
             for n in range(Invoice.objects.count() // 2, size):
                 self._invoice(f'P{n}', payment='40')
                 self._invoice(f'S{n}')
-            # Partially paid invoices for the "settled" check (invoices, line items,
-            # payments), then the page (count, invoices, line items, payments).
-            with self.assertNumQueries(7):
-                res = self.client.get('/api/invoices/', {'status': 'partially_paid'})
-            self.assertEqual(res.data['count'], size)
-            # Draft and sent are decided in SQL alone: just the page.
-            with self.assertNumQueries(4):
-                res = self.client.get('/api/invoices/', {'status': 'sent'})
-            self.assertEqual(res.data['count'], size)
-            # The same check, then one aggregate query.
-            with self.assertNumQueries(4):
+            # Every status is a SQL filter on the stored totals: count + page.
+            for status in ('partially_paid', 'sent'):
+                with self.assertNumQueries(2):
+                    res = self.client.get('/api/invoices/', {'status': status})
+                self.assertEqual(res.data['count'], size)
+            # One aggregate query.
+            with self.assertNumQueries(1):
                 self.client.get('/api/invoices/status_counts/')
+
+
+class StoredTotalsTests(TestCase):
+    """Invoice totals are stored. Every write that changes line items, payments,
+    discount, tax or status must leave them equal to compute_totals()."""
+
+    def setUp(self):
+        self.owner = default_owner()
+        self.client = APIClient()
+        self.client.force_authenticate(self.owner)
+        self.customer = make_customer()
+
+    def assertFresh(self, *invoices: Invoice) -> None:
+        for invoice in invoices:
+            stored = Invoice.objects.get(pk=invoice.pk)
+            self.assertEqual(
+                {name: getattr(stored, name) for name in TOTAL_FIELDS}, stored.compute_totals(), stored.invoice_number
+            )
+
+    def _create(self, number: str = 'KIT-101') -> Invoice:
+        res = self.client.post('/api/invoices/', {
+            'customer_name': self.customer.id, 'invoice_number': number, 'invoice_date': '2026-01-01',
+            'due_date': '2026-01-31', 'subject': 'Work', 'discount_percent': '10', 'tax_percent': '13',
+            'line_items': [
+                {'items_details': 'a', 'quantity': '1.5', 'rate': '10.25'},
+                {'items_details': 'b', 'quantity': 2, 'rate': 50},
+            ],
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        return Invoice.objects.get(pk=res.data['id'])
+
+    def test_invoice_writes_keep_totals_fresh(self) -> None:
+        invoice = self._create()
+        # 15.38 + 100.00 = 115.38, - 10% (11.54) = 103.84, + 13% tax (13.50) = 117.34
+        self.assertEqual((invoice.sub_total, invoice.total, invoice.balance_due),
+                         (Decimal('115.38'), Decimal('117.34'), Decimal('117.34')))
+        self.assertFresh(invoice)
+        url = f'/api/invoices/{invoice.id}/'
+        for change in (
+            {'line_items': [{'items_details': 'c', 'quantity': 3, 'rate': 20}]},
+            {'discount_percent': '0', 'tax_percent': '5'},
+            {'status': 'paid'},
+            {'status': 'sent'},
+        ):
+            res = self.client.patch(url, change, format='json')
+            self.assertEqual(res.status_code, 200, res.data)
+            self.assertFresh(invoice)
+        duplicate = self.client.post(f'{url}duplicate/')
+        self.assertEqual(duplicate.status_code, 201)
+        self.assertEqual(duplicate.data['total'], '63.00')  # 3 x 20 = 60.00, + 5% tax
+        self.assertFresh(Invoice.objects.get(pk=duplicate.data['id']))
+
+    def test_payment_writes_keep_totals_fresh(self) -> None:
+        a, b = self._create('KIT-101'), self._create('KIT-102')
+        pay = self.client.post('/api/payments/', {'invoice': a.id, 'amount': '40.00'}, format='json')
+        self.assertEqual(pay.status_code, 201, pay.data)
+        self.assertEqual(Invoice.objects.get(pk=a.pk).amount_paid, Decimal('40.00'))
+        self.assertFresh(a)
+        pay_url = f"/api/payments/{pay.data['id']}/"
+        for change in ({'amount': '117.34'}, {'amount': '10.00'}, {'invoice': b.id}):
+            res = self.client.patch(pay_url, change, format='json')
+            self.assertEqual(res.status_code, 200, res.data)
+            self.assertFresh(a, b)
+        self.assertEqual(self.client.delete(pay_url).status_code, 204)
+        self.assertFresh(a, b)
+
+    def test_line_item_writes_keep_totals_fresh(self) -> None:
+        a, b = self._create('KIT-101'), self._create('KIT-102')
+        res = self.client.post(
+            '/api/line-items/', {'invoice': a.id, 'items_details': 'extra', 'quantity': 1, 'rate': 5}, format='json'
+        )
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertFresh(a)
+        item_url = f"/api/line-items/{res.data['id']}/"
+        for change in ({'quantity': 4}, {'invoice': b.id}):
+            self.assertEqual(self.client.patch(item_url, change, format='json').status_code, 200)
+            self.assertFresh(a, b)
+        self.assertEqual(self.client.delete(item_url).status_code, 204)
+        self.assertFresh(a, b)
+
+    def test_admin_bulk_delete_of_line_items_keeps_totals_fresh(self) -> None:
+        invoice = self._create()
+        TableItemsAdmin(TableItems, admin.site).delete_queryset(HttpRequest(), TableItems.objects.filter(invoice=invoice))
+        self.assertEqual(Invoice.objects.get(pk=invoice.pk).total, Decimal('0.00'))
+        self.assertFresh(invoice)
+
+    def test_saves_that_cannot_change_totals_skip_the_recalculation(self) -> None:
+        invoice = self._create()
+        # The share link counts views on every customer visit.
+        with self.assertNumQueries(1):
+            invoice.save(update_fields=['view_count'])
+
+    def test_csv_export_reads_stored_totals(self) -> None:
+        for n in range(5):
+            self._create(f'KIT-{101 + n}')
+        with self.assertNumQueries(1):
+            res = self.client.get('/api/invoices/export_csv/')
+        self.assertEqual(res.content.decode().count('117.34'), 10)  # total and balance due, 5 rows
+
+    def test_backfill_migration_stores_totals(self) -> None:
+        migration = importlib.import_module('management.migrations.0031_backfill_invoice_totals')
+        paid = self._create('KIT-101')
+        self.client.patch(f'/api/invoices/{paid.id}/', {'status': 'paid'}, format='json')
+        partial = self._create('KIT-102')
+        Payment.objects.create(owner=self.owner, invoice=partial, amount=Decimal('40.00'))
+        Invoice.objects.update(**{name: 0 for name in TOTAL_FIELDS})  # as the new columns start
+        migration.backfill_totals(django_apps, None)
+        self.assertFresh(paid, partial)
+        self.assertEqual(Invoice.objects.get(pk=paid.pk).amount_paid, Decimal('117.34'))
+
+    def test_recalculate_command_reports_and_repairs_stale_totals(self) -> None:
+        invoice = self._create()
+        call_command('recalculate_invoice_totals', '--check', stdout=StringIO())
+        Invoice.objects.filter(pk=invoice.pk).update(total=0)  # a bulk write that skipped save()
+        with self.assertRaises(CommandError):
+            call_command('recalculate_invoice_totals', '--check', stdout=StringIO())
+        call_command('recalculate_invoice_totals', stdout=StringIO())
+        self.assertFresh(invoice)
 
 
 class MoneyTests(TestCase):
@@ -298,6 +421,8 @@ class MoneyTests(TestCase):
         migration = importlib.import_module('management.migrations.0025_decimal_money_tax_discount')
         invoice = make_invoice(self.customer, 'KIT-101')
         migration.keep_legacy_discount(django_apps, None)
+        # On a real database 0031 then stores the totals, discount included.
+        importlib.import_module('management.migrations.0031_backfill_invoice_totals').backfill_totals(django_apps, None)
         invoice.refresh_from_db()
         self.assertEqual(invoice.discount_percent, Decimal('10'))
         self.assertEqual(invoice.total, Decimal('90.00'))
@@ -786,11 +911,11 @@ class DashboardTests(TestCase):
     def test_query_count_is_constant(self):
         for n in range(3):
             self._invoice(f'KIT-{101 + n}', 'paid' if n % 2 == 0 else 'sent', n, items=((1, 10), (2, 20)))
-        with self.assertNumQueries(4):
+        with self.assertNumQueries(3):
             self._get()
         for n in range(3, 15):
             self._invoice(f'KIT-{101 + n}', 'paid' if n % 2 == 0 else 'sent', n, items=((1, 10), (2, 20)))
-        with self.assertNumQueries(4):
+        with self.assertNumQueries(3):
             res = self._get()
         self.assertEqual(res.data['invoice_count'], 15)
 

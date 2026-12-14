@@ -50,6 +50,11 @@ def money_field():
     return serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
 
 
+def _line_item_values(items_data: list[dict]) -> list[dict]:
+    """Nested line items' fields without any invoice: they belong to the parent."""
+    return [{k: v for k, v in item.items() if k != 'invoice'} for item in items_data]
+
+
 class AddCustomerSerializer(serializers.ModelSerializer):
     def validate_email(self, value):
         return _validate_unique_for_owner(self, AddCustomer, 'email', value)
@@ -186,9 +191,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
             if not validated_data.get('invoice_number'):
                 validated_data['invoice_number'] = new_invoice_number(validated_data['owner'])
             invoice = Invoice.objects.create(**validated_data)
-            for item_data in items_data:
-                item_data.pop('invoice', None)
-                TableItems.objects.create(invoice=invoice, **item_data)
+            invoice.replace_line_items(_line_item_values(items_data))
             InvoiceActivity.objects.create(
                 invoice=invoice,
                 activity_type='created',
@@ -205,10 +208,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
                 setattr(instance, attr, value)
             instance.save()
             if items_data is not None:
-                instance.tableitems_set.all().delete()
-                for item_data in items_data:
-                    item_data.pop('invoice', None)
-                    TableItems.objects.create(invoice=instance, **item_data)
+                instance.replace_line_items(_line_item_values(items_data))
             # Drop prefetched rows so the checks below see the new line items.
             instance._prefetched_objects_cache = {}
             # Editing the totals of a paid invoice can leave the recorded payments
