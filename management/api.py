@@ -4,7 +4,9 @@ import csv
 import uuid
 from datetime import date, timedelta
 from decimal import Decimal
+from typing import Any
 
+from django.db import transaction
 from django.db.models import Count, F, Q, QuerySet, Sum, Value
 from django.db.models.functions import Coalesce
 from django.http import HttpResponse
@@ -411,6 +413,15 @@ class PaymentViewSet(OwnedViewSetMixin, viewsets.ModelViewSet):
         if invoice_id:
             queryset = queryset.filter(invoice_id=invoice_id)
         return queryset
+
+    # PaymentSerializer.validate locks the invoice; the lock must last until the payment is saved.
+    @transaction.atomic
+    def create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        return super().create(request, *args, **kwargs)
+
+    @transaction.atomic
+    def update(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        return super().update(request, *args, **kwargs)
 
 
 class OrganizationViewSet(viewsets.ViewSet):
