@@ -15,7 +15,6 @@ import {
   formatMoney,
   formatPercent,
   localISODate,
-  type Customer,
   type Invoice,
   type OrganizationProfile,
   type Payment,
@@ -55,7 +54,7 @@ function InvoiceDetailBody() {
   const router = useRouter();
   const toast = useToast();
   const [invoice, setInvoice] = useState<Invoice | null>(null);
-  const [customer, setCustomer] = useState<Customer | null>(null);
+  const customer = invoice?.customer ?? null;
   const [org, setOrg] = useState<OrganizationProfile | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -86,13 +85,6 @@ function InvoiceDetailBody() {
           subject: `Invoice ${inv.invoice_number}`,
           message: `Please find attached invoice ${inv.invoice_number}, due on ${formatDate(inv.due_date)}.`,
         });
-        // Resilient auxiliary customer fetch
-        try {
-          const cust = await apiFetch<Customer>(`/customers/${inv.customer_name}/`);
-          setCustomer(cust);
-        } catch {
-          // Auxiliary customer fetch failed, but invoice displays normally
-        }
       } catch (e) {
         setError(apiErrorMessage(e));
       } finally {
