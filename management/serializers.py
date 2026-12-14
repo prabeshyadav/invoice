@@ -116,6 +116,9 @@ class PaymentSerializer(serializers.ModelSerializer):
         invoice = attrs.get('invoice', getattr(self.instance, 'invoice', None))
         amount = attrs.get('amount', getattr(self.instance, 'amount', None))
         if invoice is not None and amount is not None:
+            # Held until the payment is saved (PaymentViewSet runs in a transaction), so two
+            # payments at once can't both fit into the same remaining balance.
+            invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
             others = invoice.payments.all()
             if self.instance is not None:
                 others = others.exclude(pk=self.instance.pk)

@@ -1,8 +1,11 @@
 import importlib
 import re
+import threading
 from datetime import date, timedelta
 from decimal import Decimal
 from io import StringIO
+from typing import Any
+from unittest import skipUnless
 from unittest.mock import patch
 
 from django.apps import apps as django_apps
@@ -15,12 +18,12 @@ from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import IntegrityError
+from django.db import IntegrityError, connection
 from django.db.models import F
 from django.db.models.signals import post_init
 from django.http import HttpRequest
 from django.template.loader import render_to_string
-from django.test import TestCase, override_settings
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
@@ -1428,6 +1431,47 @@ class PaymentApiTests(TestCase):
             'amount': '50.00',
         }, format='json')
         self.assertEqual(res.status_code, 400)
+
+
+@skipUnless(connection.vendor == 'postgresql', 'needs row locks; SQLite locks the whole database')
+class ConcurrentPaymentTests(TransactionTestCase):
+    def test_two_payments_at_once_cannot_overpay(self) -> None:
+        user = User.objects.create_user(username='race_user', password='password123')
+        invoice = make_invoice(make_customer(owner=user), 'KIT-101', items=[(1, 100)])
+        first_checked, release_first = threading.Event(), threading.Event()
+        statuses: dict[str, int] = {}
+        real_save = Payment.save
+
+        def pause_first_payment(payment: Payment, *args: Any, **kwargs: Any) -> None:
+            # The first payment has passed the balance check but isn't saved yet.
+            if threading.current_thread().name == 'first':
+                first_checked.set()
+                release_first.wait(5)
+            real_save(payment, *args, **kwargs)
+
+        def pay() -> None:
+            client = APIClient()
+            client.force_authenticate(user=user)
+            try:
+                res = client.post('/api/payments/', {'invoice': invoice.pk, 'amount': '60.00'}, format='json')
+                statuses[threading.current_thread().name] = res.status_code
+            finally:
+                connection.close()
+
+        first = threading.Thread(target=pay, name='first')
+        second = threading.Thread(target=pay, name='second')
+        with patch.object(Payment, 'save', pause_first_payment):
+            first.start()
+            self.assertTrue(first_checked.wait(5))
+            second.start()
+            second.join(1)
+            release_first.set()
+            first.join(10)
+            second.join(10)
+
+        self.assertEqual(statuses, {'first': 201, 'second': 400})
+        invoice.refresh_from_db()
+        self.assertEqual((invoice.amount_paid, invoice.balance_due), (Decimal('60.00'), Decimal('40.00')))
 
 
 class PublicInvoiceApiTests(TestCase):

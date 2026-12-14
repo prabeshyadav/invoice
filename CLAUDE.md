@@ -35,6 +35,7 @@ pyright <changed files>                                            # type check
 uvx ruff check <changed files>                                     # lint; no --fix on whole files
 ```
 
+- `ConcurrentPaymentTests` needs row locks, so it runs only on Postgres and is skipped on SQLite and in CI. To run it: `docker run -d --rm --name invoice-pg-test -e POSTGRES_PASSWORD=throwaway -p 127.0.0.1:55432:5432 postgres:16-alpine`, then add `DATABASE_URL=postgres://postgres:throwaway@127.0.0.1:55432/postgres` to the test command.
 - pyright and ruff both start from a baseline of existing errors (about 186 and 142). pyright's are mostly Django/DRF false positives (`response.data`, `.id`, reverse relations). Fix only new errors in code you changed.
 
 ## Layout
@@ -65,6 +66,7 @@ uvx ruff check <changed files>                                     # lint; no --
 - **Tenancy (security-critical):** `AddCustomer`, `Invoice` and `Items` have a required `owner`; line items are owned through their invoice. Every viewset must use `OwnedViewSetMixin` (`management/api.py`), which filters by `request.user` and sets the owner on create. Related fields that point at owned objects use `OwnedPrimaryKeyRelatedField`. Uniqueness (customer email, invoice number) is per owner. Every new endpoint needs a test proving another user gets 404.
 - **Backend:** keep list endpoints free of N+1 queries. Every list endpoint you add or change needs an `assertNumQueries` test.
 - **Stored invoice totals:** `sub_total`, `discount_amount`, `tax_amount`, `total`, `amount_paid` and `balance_due` (`TOTAL_FIELDS`) are columns, worked out only in `Invoice.compute_totals()`, so lists, filters and sums need no line items or payments. `Invoice.save()` refreshes them, and line item and payment `save()`/`delete()` refresh their invoice. Bulk writes skip this (`bulk_create`, `QuerySet.update()`/`.delete()`): call `invoice.recalculate_totals()` after them, or `invoice.replace_line_items()` to swap line items. `python manage.py recalculate_invoice_totals --check` reports out-of-date totals; without `--check` it fixes them.
+- **Payments lock their invoice:** `PaymentSerializer.validate` locks the invoice row (`select_for_update`) before checking the remaining balance, so two payments at once can't overpay. This only works inside a transaction (`PaymentViewSet.create`/`update` are `@transaction.atomic`); any new code that validates payments needs one too. SQLite ignores the lock, so the local tests won't catch a missing transaction; Postgres raises an error.
 
 ## Domain gotchas
 
